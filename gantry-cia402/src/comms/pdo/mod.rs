@@ -94,7 +94,9 @@ impl Pdo {
             // Initialize RPDO Frames with default RPDO mapping DLCs
             rpdo_frames: core::array::from_fn(|idx| PdoFrame::with_dlc(default_dlcs[idx])),
             pdo_rx,
-            mode: DEFAULT_MODE,
+            pdo_table,
+            current_pdo_set_rx,
+            current_operationmode: todo!(),
         };
 
         // Run the PDO communication task
