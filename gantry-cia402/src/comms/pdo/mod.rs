@@ -245,7 +245,7 @@ impl Pdo {
         self.set_operational_mode(self.mode);
 
         // Send RPDO1 to effect mode switch
-        trace!("Sending RPDO1 to effect mode switch");
+        trace!("Sending RPDO1 tjo effect mode switch");
         self.send_rpdo(RPDO_CONTROL_OPMODE).await?;
 
         // When changing to cyclic Synchronous mode, T/RPDO2 get remapped
