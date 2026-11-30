@@ -1,6 +1,6 @@
 use crate::{
     canopen::{CanOpenError, nmt::NmtCommandSpecifier},
-    cia402::Cia402Identifier,
+    motor::cia402::state::Cia402Identifier,
     oms::OperationMode,
 };
 

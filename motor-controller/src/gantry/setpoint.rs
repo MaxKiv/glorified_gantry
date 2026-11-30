@@ -25,4 +25,12 @@ impl GantrySetpoint {
             z: Some(Setpoint::ProfileTorque(TorqueSetpoint { target_torque: 0 })),
         }
     }
+
+    pub fn new_idle() -> Self {
+        GantrySetpoint {
+            x: Some(Setpoint::DeEnergised),
+            y: Some(Setpoint::DeEnergised),
+            z: Some(Setpoint::DeEnergised),
+        }
+    }
 }

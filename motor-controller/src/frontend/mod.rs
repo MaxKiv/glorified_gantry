@@ -14,9 +14,9 @@ use uom::si::f64::Torque;
 use uom::si::f64::Velocity;
 
 use crate::canopen::nmt::NmtState;
-use crate::cia402::Cia402State;
 use crate::consts::RT_CONFIG;
 use crate::frontend::event::GantryEvent;
+use crate::motor::cia402::state::Cia402State;
 use crate::rt::cmd::channel::CmdSender;
 use crate::rt::engine::RtState;
 

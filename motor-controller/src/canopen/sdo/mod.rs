@@ -9,7 +9,7 @@ use crate::{
         frame::{CanOpenParseError, CobId, NodeId},
         od::{entry::ODEntry, value::ODValue},
     },
-    cia402::Cia402Identifier,
+    motor::cia402::state::Cia402Identifier,
 };
 
 #[derive(Debug, Clone)]

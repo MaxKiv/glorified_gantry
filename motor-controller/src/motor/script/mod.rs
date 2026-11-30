@@ -24,13 +24,13 @@ pub enum Purpose {
 /// Performs a single Cia402 related action
 #[derive(Debug, Clone)]
 pub enum ScriptStep {
-    QuickStop,
     Nmt {
         cmd: NmtCommandSpecifier,
         expect: NmtState,
     },
     Sdo(SdoCommand),  // one expedited write
-    EnableOperation,  // CiA 402 walk to OperationEnabled
+    QuickStop,        // Cia402 Quickstop
+    EnableOperation,  // Cia402 walk to OperationEnabled
     DisableOperation, // startup ends here
     Settle(Duration),
 }

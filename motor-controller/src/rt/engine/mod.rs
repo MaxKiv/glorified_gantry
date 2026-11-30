@@ -1,4 +1,4 @@
-pub mod cycle_rx;
+pub mod cycle;
 pub mod fds;
 
 use std::thread::JoinHandle;
@@ -17,7 +17,7 @@ use crate::{
     rt::{
         cmd::channel::CmdReceiver,
         engine::{
-            cycle_rx::{CyclePhase, CycleState},
+            cycle::{CyclePhase, CycleState},
             fds::RtEngineFds,
         },
         error::RtError,
@@ -115,16 +115,17 @@ impl RtEngine {
         let feedback_fd = feedback_timer.fd();
         let can_fd = canopen.raw_fd();
         let cmd_fd = cmd_rx.fd();
+
         let fds = RtEngineFds::new(
             sync_timer,
             feedback_timer,
             libc::pollfd {
-                fd: sync_fd,
+                fd: feedback_fd,
                 events: libc::POLLIN,
                 revents: 0,
             },
             libc::pollfd {
-                fd: feedback_fd,
+                fd: cmd_fd,
                 events: libc::POLLIN,
                 revents: 0,
             },
@@ -134,7 +135,7 @@ impl RtEngine {
                 revents: 0,
             },
             libc::pollfd {
-                fd: cmd_fd,
+                fd: sync_fd,
                 events: libc::POLLIN,
                 revents: 0,
             },
@@ -168,6 +169,7 @@ impl RtEngine {
 
         // Arm SYNC timer
         self.fds.sync_timer.arm().map_err(|_| RtError::Timer)?;
+
         // Main RT loop
         loop {
             // NOTE: anything here triggers on every poll() resulution
@@ -378,8 +380,11 @@ impl RtEngine {
                     self.set_rt_state(RtState::SingleCycle);
                 }
                 GantryCommand::Idle => {
+                    self.gantry
+                        .new_gantry_setpoint(GantrySetpoint::new_home_all_axis());
                     // TODO: Transition to cia402 disabled?
                     self.set_rt_state(RtState::Idle);
+                    todo!("GantryCommand::Idle");
                 }
             }
             self.current_cmd = cmd;

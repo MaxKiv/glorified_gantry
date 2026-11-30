@@ -1,7 +1,7 @@
 use crate::{
     canopen::sdo::action::SdoAction,
-    cia402::Cia402Identifier,
     consts::{TEST_LIMITS, params::test::TEST_PARAMS, pdo::MotorPdoConfig},
+    motor::cia402::state::{Cia402Identifier, Cia402State},
     motor::{limits::MotorLimits, scaling::MotorScaling},
 };
 

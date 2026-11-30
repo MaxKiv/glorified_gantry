@@ -1,7 +1,7 @@
 use tokio::sync::oneshot;
 
 use crate::{
-    cia402::Cia402State,
+    motor::cia402::state::{Cia402Identifier, Cia402State},
     oms::OperationMode,
     setpoint::{CyclicMotorSetpoint, DefaultMotorSetpoint},
 };

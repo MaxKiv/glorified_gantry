@@ -4,9 +4,8 @@ use crate::gantry::cfg::GantryCfg;
 use crate::{
     axis::{cfg::AxisConfig, scaling::AxisScaling},
     canopen::frame::NodeId,
-    cia402::{Cia402Identifier, CiaProfileNumber, MotorType},
-    consts::pdo::DEFAULT_MOTOR_PDOCFG,
     motor::cfg::MotorConfig,
+    motor::cia402::state::{Cia402Identifier, CiaProfileNumber, MotorType},
 };
 
 pub type DeviceName = &'static str;

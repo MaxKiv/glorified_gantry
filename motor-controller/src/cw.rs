@@ -2,7 +2,7 @@ use thiserror::Error;
 use tracing::info;
 
 use crate::{
-    cia402::{Cia402Flags, Cia402State},
+    motor::cia402::state::{Cia402Flags, Cia402State},
     oms::{home::HomeFlagsCW, position::PositionFlagsCW},
 };
 

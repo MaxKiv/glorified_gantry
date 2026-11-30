@@ -1,6 +1,6 @@
 use socketcan::{CanFrame, Frame};
 
-use crate::{canopen::frame::NodeId, cia402::Cia402Identifier};
+use crate::{canopen::frame::NodeId, motor::cia402::state::Cia402Identifier};
 
 /// Represents the NMT command specifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -6,7 +6,11 @@ use crate::{
             manager::{SdoFailure, SdoManagerError},
         },
     },
-    motor::script::{Purpose, Script, ScriptStep},
+    motor::{
+        cia402::{manager::Cia402Manager, state::Cia402State},
+        script::{Purpose, Script, ScriptStep},
+    },
+    sw::StatusWord,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -25,4 +29,10 @@ pub enum MotorError {
     SDOManagerError(SdoManagerError, ScriptStep, Script),
     #[error("Generic Logic Error")]
     Logic,
+    #[error("Unable to decode statusword {0:?} into Cia402 state")]
+    Cia402StateDecode(StatusWord),
+    #[error("No valid transition path from {0:?} to {1:?}")]
+    Cia402InvalidTransition(Cia402State, Cia402State),
+    #[error("Attempted to get next transition step for path {0:?}")]
+    Cia402NoTransitionStep(Cia402Manager),
 }

@@ -19,7 +19,7 @@ use crate::{
         sdo::{SdoDownload, SdoRequest, SdoUpload, frame::SdoFrame},
         sync::SyncMessage,
     },
-    cia402::Cia402Identifier,
+    motor::cia402::state::Cia402Identifier,
 };
 use socketcan::{CanDataFrame, CanFrame, CanSocket, Frame, Socket};
 use std::os::fd::{AsRawFd, RawFd};

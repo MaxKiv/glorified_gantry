@@ -1,13 +1,25 @@
 ## To Figure out:
 
-/home/max/git/saxion/glorified_gantry/motor-controller/src/rt/cmd/mod.rs:12
+/home/max/git/saxion/glorified_gantry/motor-controller/src/motor/mod.rs:268
 
 First:
+! Cia402 transition script entries are broken
 
-- [ ] Currently cia402 transitions are just written to the ControlWord, add
-      required state machine in Cia402Motor
+> impl the cia402 Transition behavior in Cia402Motor::tick():
+
+- [ ] Make sure a new setpoint or cia402 ScriptStep calculate
+      Cia402TransitionPath (Maybe create a Script with multipel ScriptStep::Cia402?)
+
+- [ ] Make sure a Cia402 ScriptStep actually shows up in the controlword in
+      tick() (NOTE: either through RPDO, or SDO if RPDO unmapped?)
+
+- [ ] Make sure a GantryCommand::Setpoint(De-Energise) causes motor to switch to
+      Cia402Disabled using a correct state transition path
+
+Then:
+
 - [ ] Figure out how & when to write CAN messages in RT loop?
-- [ ] Cia402Motor must write can sometimes, pass &mut CanOpen struct everywhere
+- [ ] Figure out how & when to tick() gantry in RT loop?
 - [ ] Start testing, start small -> single drive bringup (parametrisation)
 - [ ] Cia402Motor RPDO scheduling in profile modes?
 - [ ] Improve CycleTiming, its a mess

@@ -1,4 +1,4 @@
-use crate::{cia402::Cia402State, oms::OperationMode, sw::StatusWord};
+use crate::{motor::cia402::state::Cia402State, oms::OperationMode, sw::StatusWord};
 
 /// Events broadcast by a motor driver (status updates, transitions, errors).
 #[derive(Debug, Clone, Copy, PartialEq)]

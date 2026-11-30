@@ -1,6 +1,6 @@
 use libc::timespec;
 
-use crate::{consts::RT_CONFIG, rt::engine::cycle_rx::CyclePhase};
+use crate::{consts::RT_CONFIG, rt::engine::cycle::CyclePhase};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CycleTiming {

@@ -1,4 +1,5 @@
 pub mod cfg;
+pub mod cia402;
 pub mod ctx;
 pub mod error;
 pub mod feedback;
@@ -16,6 +17,7 @@ use crate::canopen::sdo::action::SdoAction;
 use crate::canopen::sdo::manager::SdoPoll;
 use crate::motor::ControllerState::Faulted;
 use crate::motor::cfg::MotorConfig;
+use crate::motor::cia402::identifier::Cia402Identifier;
 use crate::motor::ctx::TickCtx;
 use crate::motor::feedback::MotorFeedback;
 use crate::motor::limits::MotorLimits;
@@ -44,8 +46,8 @@ use crate::{
         pdo::{PdoType, mapping::OMSMotorPdoConfig},
         sdo::manager::SdoManager,
     },
-    cia402::{Cia402Identifier, Cia402State},
     consts::pdo::MotorPdoConfig,
+    motor::cia402::state::Cia402State,
     motor::error::MotorError,
     oms::{OperationMode, setpoint::Setpoint},
 };
@@ -148,9 +150,11 @@ impl Cia402Motor {
                     semantics
                 );
                 let mut values: [Option<PdoValue>; 4] = [const { None }; 4];
-                for semantic in semantics.iter().flatten() {
-                    let value = self.get_value_from_semantic(semantic);
-                    values[num] = Some(value);
+                for (semantic_idx, semantic) in semantics.iter().enumerate() {
+                    if let Some(semantic) = semantic {
+                        let value = self.get_value_from_semantic(semantic);
+                        values[semantic_idx] = Some(value);
+                    }
                 }
 
                 // Encoded active values into a raw rpdo (u64)
@@ -183,7 +187,7 @@ impl Cia402Motor {
         self.sdo.tick(ctx);
 
         // Cia402Motor State machine
-        match &self.control_state {
+        match &mut self.control_state {
             Faulted(e) => {
                 // TODO: decide what to do here?
                 // GantryAxis should know about this for sure, to prevent skew
@@ -196,13 +200,52 @@ impl Cia402Motor {
                 panic!("Cia402Motor controller state = Faulted: {:?}", e);
             }
 
-            Operating => {
+            Operating(sp) => {
                 trace!(
                     system = "Cia402Motor",
                     motor = self.id.node_id.u8(),
                     "Control SM: Operating",
                 );
                 // Check if setpoint is new & requires opmode switch
+                if *sp != self.active_setpoint {
+                    // Setpoint is new
+                    let new_opmode = sp.required_opmode();
+
+                    // Check if this drive must perform script steps before setpoint can be applied
+                    let script = if self.cia402_transition_required_for(sp) {
+                        let script = get_cia402_transition_script();
+                        Some(script)
+                    } else if self.motor_state.opmode != new_opmode {
+                        // Does this opmode switch warrant a PDO remapping?
+                        if switching_opmode_requires_pdo_remapping(
+                            &self.motor_state.opmode,
+                            &new_opmode,
+                        ) {
+                            // Get new opmode PDO mapping
+                            let new_pdo_cfg = self.pdo_cfg.get_cfg_for_opmode(&new_opmode);
+
+                            // Get script (==all action steps required) to switch opmode
+                            let script = get_pdo_remap_script(
+                                &self.id,
+                                self.active_cfg,
+                                new_pdo_cfg,
+                                &new_opmode,
+                            );
+
+                            Some(script)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
+                    // If a script is required for this setpoint: Run it
+                    if let Some(script) = script {
+                        self.run_script(script);
+                    }
+                }
+
                 let new_opmode = self.active_setpoint.required_opmode();
                 if self.motor_state.opmode != new_opmode {
                     // Does this opmode switch warrant a PDO remapping?
@@ -252,7 +295,6 @@ impl Cia402Motor {
                         script.purpose
                     );
                     let done = match step {
-                        ScriptStep::QuickStop => self.motor_state.cia402_state.is_quick_stopped(), // picked up in rpdo
                         ScriptStep::Nmt { expect, .. } => self.motor_state.nmt == *expect,
                         ScriptStep::Sdo(_) => match self.sdo.poll() {
                             // non-blocking
@@ -266,11 +308,12 @@ impl Cia402Motor {
                             SdoPoll::Busy => false,
                             SdoPoll::Idle => false,
                         },
+                        ScriptStep::QuickStop => self.motor_state.cia402.current.is_quick_stopped(), // picked up in rpdo
                         ScriptStep::EnableOperation => {
-                            self.motor_state.cia402_state == Cia402State::OperationEnabled // picked up in rpdo
+                            self.motor_state.cia402.current == Cia402State::OperationEnabled // picked up in rpdo
                         }
                         ScriptStep::DisableOperation => {
-                            self.motor_state.cia402_state == Cia402State::SwitchOnDisabled // picked up in rpdo
+                            self.motor_state.cia402.current == Cia402State::SwitchOnDisabled // picked up in rpdo
                         }
                         ScriptStep::Settle(d) => ctx.now - script.started >= *d,
                     };
@@ -361,7 +404,9 @@ impl Cia402Motor {
                     .new_cmd(cmd.clone())
                     .map_err(|e| MotorError::SDOManagerError(e, step.clone(), script.clone()))?;
             }
-            ScriptStep::QuickStop | ScriptStep::EnableOperation | ScriptStep::DisableOperation => {} // via controlword, see below
+            ScriptStep::QuickStop | ScriptStep::EnableOperation | ScriptStep::DisableOperation => {
+                self.motor_state.cia402.current
+            } // via controlword, see below
             ScriptStep::Settle(_) => { // Intentionally empty
             }
         };
@@ -674,9 +719,33 @@ impl Cia402Motor {
         );
         self.control_state = ControllerState::Operating;
     }
+
+    /// Check if a new script must first be ran for this new setpoint
+    /// This can only happen if the new setpoint:
+    /// - requests a Cia402State change
+    /// - requests a cyclic <-> non-cyclic OperationMode switch
+    fn configuration_required(&self, new_setpoint: &mut Setpoint) -> bool {
+        if self.cia402_transition_required_for(new_setpoint) {
+            return true;
+        }
+        let new_opmode = new_setpoint.required_opmode();
+
+        if self.motor_state.opmode != new_opmode {
+            // Does this opmode switch warrant a PDO remapping?
+            if switching_opmode_requires_pdo_remapping(&self.motor_state.opmode, &new_opmode) {
+                return true;
+            }
+        }
+
+        false
+    }
 }
 
 fn switching_opmode_requires_pdo_remapping(old: &OperationMode, new: &OperationMode) -> bool {
+    if *new == OperationMode::NoChange {
+        return false;
+    }
+
     if new.is_cyclic_synchronous() {
         *old != *new
     } else {

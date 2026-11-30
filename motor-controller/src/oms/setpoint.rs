@@ -32,7 +32,7 @@ impl Setpoint {
             Setpoint::CyclicPosition(_) => OperationMode::CyclicSynchronousPosition,
             Setpoint::CyclicVelocity(_) => OperationMode::CyclicSynchronousVelocity,
             Setpoint::CyclicTorque(_) => OperationMode::CyclicSynchronousTorque,
-            Setpoint::DeEnergised => OperationMode::ProfileTorque,
+            Setpoint::DeEnergised => OperationMode::NoChange,
         }
     }
 

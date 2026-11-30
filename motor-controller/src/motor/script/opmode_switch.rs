@@ -16,10 +16,12 @@ use crate::{
             mapping::{OMSMotorPdoConfig, PdoMapping},
         },
     },
-    cia402::Cia402Identifier,
-    motor::script::{
-        Purpose, Script,
-        ScriptStep::{self, *},
+    motor::{
+        cia402::state::Cia402Identifier,
+        script::{
+            Purpose, Script,
+            ScriptStep::{self, *},
+        },
     },
     oms::OperationMode,
 };
