@@ -10,9 +10,10 @@ use uom::si::{
 };
 
 /// State of the Cia402Motor Controller
+#[derive(Debug)]
 pub enum ControllerState {
     Operating,           // Actively controlling motor
-    Configuring,         // Paused Operating to change motor configuration
+    Configuring(bool),   // Paused Operating to change motor configuration (bool == script started)
     Faulted(MotorError), // Something bad
 }
 

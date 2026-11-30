@@ -1,4 +1,4 @@
-use tracing::info;
+use tracing::{info, trace};
 use uom::si::{length::millimeter, torque::newton_meter, velocity::millimeter_per_second};
 
 use crate::{
@@ -40,33 +40,59 @@ impl PdoMapping {
     // NOTE: this opportunistically encodes values, it is the users responsibility to
     // provide &[`PdoValue`] with the same order and semantic meaning as defined in this mapping
     pub fn encode(&self, values: &[Option<PdoValue>; 4]) -> RawRpdo {
-        let mut raw: RawRpdo = 0;
+        trace!(system = "Pdo", "encoding {:?}", values);
+        let mut out: RawRpdo = 0;
         for (i, src) in self.sources.iter().enumerate() {
             let val = values[i].as_ref().expect(
-                "provide &[`PdoValue`] with the same order and semantic meaning as defined in this mapping",
-            );
-            assert!(
-                src.entry.semantic == val.semantic,
+            "provide &[`PdoValue`] with the same order and semantic meaning as defined in this mapping",
+        );
+            trace!(system = "Pdo", "encoding #{}", i);
+            assert_eq!(
+                src.entry.semantic, val.semantic,
                 "provide &[`PdoValue`] with the same order and semantic meaning as defined in this mapping"
             );
 
-            let mask = (src.start as u64) << src.len;
-            raw &= val.as_raw() & mask;
-        }
+            let mask = if src.len == 64 {
+                u64::MAX
+            } else {
+                ((1u64 << src.len) - 1) << src.start
+            };
+            let raw = val.as_raw();
 
-        raw
+            out |= (raw << src.start) & mask;
+            trace!(
+                system = "Pdo",
+                "encoding {:?} - (raw, mask) ({:X}, {:X}) into {:X}", val, raw, mask, out
+            );
+        }
+        trace!(system = "Pdo", "encoded {:?} into {:X}", values, out);
+
+        out
     }
 
     /// Decodes a TPDO into PdoValues
     pub fn decode(&self, raw: RawRpdo) -> [Option<PdoValue>; 4] {
+        trace!(system = "Pdo", "decoding {:X}", raw);
         let mut out = [const { None }; 4];
 
         for (i, src) in self.sources.iter().enumerate() {
-            let mask = (src.start as u64) << src.len;
-            let raw = raw & mask >> src.len;
-            let val = PdoValue::from_raw_semantic(&raw, src.entry.semantic);
-            out[i] = Some(val);
+            trace!(system = "Pdo", "decoding #{}", i);
+            let mask = if src.len == 64 {
+                u64::MAX
+            } else {
+                ((1u64 << src.len) - 1) << src.start
+            };
+            let val = (raw & mask) >> src.start;
+            trace!(
+                system = "Pdo",
+                "decoded #{} {:X} & {:X} >> {}: into {:X}", i, raw, mask, src.len, val
+            );
+
+            let pdo_val = PdoValue::from_raw_semantic(&val, src.entry.semantic);
+            out[i] = Some(pdo_val);
         }
+
+        trace!(system = "Pdo", "decoded {:?} into {:?}", raw, out);
 
         out
     }
@@ -265,7 +291,59 @@ mod tests {
 
     #[test]
     fn pdo_mapping_encode_decode() -> anyhow::Result<()> {
-        let cfg = DEFAULT_PP_PDOCFG;
+        setup_tracing_subscriber();
+        let cfg = DEFAULT_PP_PDOCFG; // CW & OPMODE
+
+        let rpdo_mapping = cfg.rpdo[0].as_ref().expect(
+            "DEFAULT_PP_PDOCFG has no
+                rpdo_mapping #1?",
+        );
+        let test_cw = ControlWord::from_bits_truncate(0b1111_1010_1111_0101);
+        let cw = PdoValue::from_raw_semantic(&(test_cw.bits() as u64), PdoSemantic::Controlword);
+        let test_opmode = OperationMode::ProfilePosition;
+        let opmode = PdoValue::from_raw_semantic(
+            &(TryInto::<i8>::try_into(test_opmode)? as u64),
+            PdoSemantic::TargetOperationMode,
+        );
+        let values = [Some(cw), Some(opmode), None, None];
+        info!("values: {:?}", values);
+        let encoded = rpdo_mapping.encode(&values);
+        info!("encoded: {}", encoded);
+
+        let decoded = rpdo_mapping.decode(encoded);
+        info!("decoded: {:?}", decoded);
+
+        // Test Controlword encode -> decode
+        let cw_value = decoded[0]
+            .as_ref()
+            .expect("decoded rpdo value doesn't contain expected cw");
+        assert_eq!(
+            cw_value.semantic,
+            PdoSemantic::Controlword,
+            "decoded cw value semantic wrong"
+        );
+        let ODValue::U16(val) = cw_value.value else {
+            panic!("decoded cw ODValue is wrong");
+        };
+        assert_eq!(val, test_cw.bits(), "decoded cw bits are wrong");
+
+        // Test opmode encode -> decode
+        let cw_value = decoded[1]
+            .as_ref()
+            .expect("decoded rpdo value doesn't contain expected opmode");
+        assert_eq!(
+            cw_value.semantic,
+            PdoSemantic::TargetOperationMode,
+            "decoded cw value semantic wrong"
+        );
+        let ODValue::I8(val) = cw_value.value else {
+            panic!("decoded cw ODValue is wrong");
+        };
+        assert_eq!(
+            OperationMode::try_from(val).expect("decoded opmode is wrong"),
+            test_opmode,
+            "decoded opmode does not match"
+        );
 
         Ok(())
     }
@@ -288,11 +366,11 @@ mod tests {
         // Convert cw into PdoValue, check if cw is properly encoded
         let val = PdoValue::from_raw_semantic(&data_good, PdoSemantic::Controlword);
         info!("Decoded CW -> {:?}", val);
-        assert!(val.value == ODValue::U16(cw.bits()));
+        assert_eq!(val.value, ODValue::U16(cw.bits()));
 
         // Convert back into CW, check if properly decoded
         let cw_decoded = ControlWord::from_bits_truncate(val.as_raw() as u16);
-        assert!(cw == cw_decoded);
+        assert_eq!(cw, cw_decoded);
 
         // Convert om into PdoValue, check if properly encoded
         data_good >>= 16;
@@ -304,11 +382,11 @@ mod tests {
         };
         let om_pdovalue = OperationMode::try_from(n).unwrap();
         info!("Decoded OM -> {:?} -> {:?}", val, om_pdovalue);
-        assert!(opmode == om_pdovalue);
+        assert_eq!(opmode, om_pdovalue);
 
         // Convert back into OM, check if properly decoded
         let om_decoded = OperationMode::try_from(val.as_raw() as i8).unwrap();
-        assert!(om_decoded == opmode);
+        assert_eq!(om_decoded, opmode);
 
         let data_bad = (cw.bits() as u64) << 1;
         let val = PdoValue::from_raw_semantic(&data_bad, PdoSemantic::Controlword);

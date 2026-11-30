@@ -86,6 +86,9 @@ impl RtEngine {
         event_tx: EventSender<GantryEvent>,
         gantry_cfg: GantryCfg,
     ) -> JoinHandle<Result<(), RtError>> {
+        trace!(system = "RtEngine", "start()");
+
+        trace!(system = "RtEngine", "Opening CAN socket");
         let can = CanSocket::open(&can_interface).expect("Unable to open CAN interface");
         can.set_nonblocking(true)
             .expect("Unable to set CAN socket nonblocking");
@@ -105,6 +108,7 @@ impl RtEngine {
             TimerType::Relative,
         )
         .expect("Failed to create RT timer");
+        trace!(system = "RtEngine", "Timers Constructed");
 
         // Construct poll FDs
         let sync_fd = sync_timer.fd();
@@ -137,6 +141,7 @@ impl RtEngine {
         );
 
         // construct gantry
+        trace!(system = "RtEngine", "Constructing Gantry");
         let gantry = Gantry::with_cfg(gantry_cfg.clone());
 
         let mut rt = Self {
@@ -154,11 +159,12 @@ impl RtEngine {
         };
 
         // Spawn RT engine thread
+        trace!(system = "RtEngine", "Spawning run() thread");
         std::thread::spawn(move || rt.run())
     }
 
     fn run(&mut self) -> Result<(), RtError> {
-        info!("RT Thread started");
+        debug!(system = "RtEngine", "RT run() Thread started");
 
         // Arm SYNC timer
         self.fds.sync_timer.arm().map_err(|_| RtError::Timer)?;
@@ -193,13 +199,16 @@ impl RtEngine {
             }
 
             // Schedule non-i/o work for all governed axi (and thus their motors)
+            trace!(system = "RtEngine", "ticking Gantry");
             let mut ctx = TickCtx::new(&mut self.canopen);
             self.gantry.tick(&mut ctx);
 
             // Wait for event to happen: Poll FDs
+            trace!(system = "RtEngine", "Start polling fds");
             if self.fds.poll() < 0 {
                 let error = std::io::Error::last_os_error();
                 if error.kind() == std::io::ErrorKind::Interrupted {
+                    trace!(system = "RtEngine", "poll Interrupted");
                     continue;
                 }
                 error!("poll failed: {error}");
@@ -208,29 +217,45 @@ impl RtEngine {
 
             // Drain CAN
             if self.fds.can_frame_received() {
+                trace!(system = "RtEngine", "CAN RX: process_can_rx()");
                 self.process_can_rx();
             }
             // Drain Frontend CMDs
             if self.fds.cmd_received() {
+                trace!(system = "RtEngine", "CMD RX: process_can_rx()");
                 self.process_cmd_rx();
             }
 
             // Handle timing events.
             if self.cycle_state.phase == CyclePhase::WaitingForTpdo {
+                trace!(system = "RtEngine", "CyclePhase = WaitingForTpdo");
                 if self.gantry.all_cycle_tpdo_received() {
+                    trace!(
+                        system = "RtEngine",
+                        "all TPDO received! -> sync_feedback_received()"
+                    );
                     self.sync_feedback_received();
                 } else if self.fds.feedback_deadline_elapsed() {
+                    trace!(
+                        system = "RtEngine",
+                        "TPDO deadline elapsed -> feedback_deadline_exceeded()"
+                    );
                     self.feedback_deadline_exceeded();
                 }
             }
 
             if self.fds.sync_timer_elapsed() {
+                trace!(
+                    system = "RtEngine",
+                    "sync_timer_elapsed -> start_sync_cycle()"
+                );
                 self.start_sync_cycle()?;
             }
 
             // Service SDO
             // This sends at most 1 SDO call out to a device, in an attempt to guarantee never
             // exceeding the synchronisation window
+            trace!(system = "RtEngine", "service SDO");
             if self.state == RtState::Cyclic {
                 // Only send out SDO messages during the SDO Window in cyclic modes
                 if self.cycle_state.phase == CyclePhase::SdoWindow {
@@ -242,7 +267,7 @@ impl RtEngine {
                 self.canopen.send_single_sdo();
             }
 
-            trace!("RT engine looping\n");
+            trace!(system = "RtEngine", "RT engine looping\n");
         }
 
         warn!("RT engine shutting down...");

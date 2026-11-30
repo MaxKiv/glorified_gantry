@@ -17,4 +17,7 @@ pub mod rt;
 pub mod setpoint;
 pub mod spsc;
 pub mod sw;
+
+#[cfg(test)]
+#[path = "../tests/common.rs"]
 pub mod utils;

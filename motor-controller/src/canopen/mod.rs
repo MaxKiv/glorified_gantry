@@ -23,7 +23,7 @@ use crate::{
 };
 use socketcan::{CanDataFrame, CanFrame, CanSocket, Frame, Socket};
 use std::os::fd::{AsRawFd, RawFd};
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, trace};
 
 const SDO_EVENT_Q_SIZE: usize = 64;
 
@@ -85,7 +85,7 @@ impl CanOpen {
     }
 
     pub fn send_sync(&self) -> Result<(), CanOpenError> {
-        debug!(system = "CANOpen", "SYNC");
+        debug!(system = "CANOpen", "send SYNC",);
         self.can
             .write_frame(&self.sync_frame)
             .map_err(|_| CanOpenError::Sync)
@@ -97,6 +97,13 @@ impl CanOpen {
         motor: &Cia402Identifier,
     ) -> Result<(), CanOpenError> {
         let frame = NmtFrame::new_cmd_to_node(cmd, motor);
+        debug!(
+            system = "CANOpen",
+            motor = motor.node_id.u8(),
+            "send_nmt {:?}",
+            cmd
+        );
+
         self.can
             .write_frame(&frame.inner)
             .map_err(|_| CanOpenError::Nmt(cmd, motor.clone()))?;
@@ -132,6 +139,13 @@ impl CanOpen {
     ) -> Result<(), CanOpenError> {
         let frame = RpdoFrame::new_from_raw_rpdo(raw_rpdo, num as u16, motor.node_id)?;
 
+        debug!(
+            system = "CANOpen",
+            motor = motor.node_id.u8(),
+            "send RPDO {:?}",
+            frame
+        );
+
         self.can
             .write_frame(&frame.inner)
             .map_err(|_| CanOpenError::RpdoSend(frame, motor.clone()))?;
@@ -141,6 +155,7 @@ impl CanOpen {
 
     fn send_sdo_download(&self, sdo: &SdoDownload) -> Result<(), CanOpenError> {
         let frame = SdoFrame::new_write(sdo);
+        trace!(system = "CANOpen", "send_sdo_download({:?})", frame);
 
         self.can
             .write_frame(&frame.inner)
@@ -151,6 +166,7 @@ impl CanOpen {
 
     fn send_sdo_upload(&self, sdo: &SdoUpload) -> Result<(), CanOpenError> {
         let frame = SdoFrame::new_read(sdo);
+        trace!(system = "CANOpen", "send_sdo_upload({:?})", frame);
 
         self.can
             .write_frame(&frame.inner)
@@ -160,11 +176,17 @@ impl CanOpen {
     }
 
     pub fn send_single_sdo(&mut self) {
+        trace!(system = "CANOpen", "send_single_sdo()");
+
         if let Ok(sdo) = self.pending_sdo.pop() {
+            trace!(system = "CANOpen", "pending_sdo: {:?}", sdo);
+
             match sdo {
                 SdoManagerRequest::Upload(sdo_upload) => self.send_sdo_upload(&sdo_upload),
                 SdoManagerRequest::Download(sdo_download) => self.send_sdo_download(&sdo_download),
             };
+        } else {
+            trace!(system = "CANOpen", "no SDO pending");
         }
     }
 

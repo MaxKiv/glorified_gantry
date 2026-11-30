@@ -1,11 +1,12 @@
-pub mod common;
-
 use tracing::*;
+
+pub mod common;
 
 #[cfg(test)]
 mod tests {
 
     use super::*;
+    use common::setup_tracing_subscriber;
 
     use motor_controller::gantry::setpoint::GantrySetpoint;
     use motor_controller::{
@@ -17,8 +18,6 @@ mod tests {
         },
         rt::{cmd::channel::CmdChannel, engine::RtEngine, event::event_channel},
     };
-
-    use crate::common::setup_tracing_subscriber;
 
     pub const TEST_CMDS: &[GantryCommand] = &[
         GantryCommand::Idle,

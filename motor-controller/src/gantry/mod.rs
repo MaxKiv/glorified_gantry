@@ -1,4 +1,4 @@
-use tracing::error;
+use tracing::{error, trace};
 
 use crate::{
     axis::GantryAxis,
@@ -82,6 +82,7 @@ impl Gantry {
     }
 
     pub fn tick(&mut self, ctx: &mut TickCtx) {
+        trace!(system = "Gantry", "tick()",);
         for axis in self.get_axi_mut() {
             axis.tick(ctx);
         }

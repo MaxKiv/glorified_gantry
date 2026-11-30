@@ -73,6 +73,12 @@ pub struct Cia402Motor {
 
 impl Cia402Motor {
     pub fn start_parametrised(cfg: MotorConfig) -> Self {
+        trace!(
+            system = "Cia402Motor",
+            motor = cfg.id.node_id.u8(),
+            "start_parametrised()"
+        );
+
         let mut out = Self {
             id: cfg.id,
             limits: cfg.limits,
@@ -81,7 +87,7 @@ impl Cia402Motor {
             pdo_cfg: cfg.pdo,
             active_cfg: cfg.pdo.get_cfg_for_opmode(&OperationMode::default()),
             active_setpoint: Setpoint::default(),
-            control_state: ControllerState::Configuring,
+            control_state: ControllerState::Configuring(false),
             tpdo_rx: [false; 4],
             sdo: SdoManager::new(),
             targets: Cia402MotorTargets::new(),
@@ -101,18 +107,32 @@ impl Cia402Motor {
     }
 
     pub fn default_parametrisation(&mut self) {
+        trace!(
+            system = "Cia402Motor",
+            motor = self.id.node_id.u8(),
+            "default_parametrisation()"
+        );
         let script = get_parametrisation_script(self.id.node_id, self.default_parameters);
         self.run_script(script);
     }
 
     pub fn get_rpdo(&self) -> MotorRpdoSet {
-        debug!(system = "Cia402Motor", "get_rpdo");
+        debug!(
+            system = "Cia402Motor",
+            motor = self.id.node_id.u8(),
+            "get_rpdo"
+        );
         let mut out = [None; 4];
 
         // Iterate active rpdo mappings
         for (num, rpdo) in self.active_cfg.rpdo.iter().enumerate() {
             if let Some(rpdo) = rpdo {
-                trace!(system = "Cia402Motor", "get_rpdo - rpdo #{} mapped", num);
+                trace!(
+                    system = "Cia402Motor",
+                    motor = self.id.node_id.u8(),
+                    "get_rpdo - rpdo #{} mapped",
+                    num
+                );
                 debug_assert!(
                     rpdo.pdo == PdoType::RPDO,
                     "Non-RPDO mapping in self.active_cfg.rpdos.iter()",
@@ -122,7 +142,10 @@ impl Cia402Motor {
                 let semantics = rpdo.get_required_semantics();
                 trace!(
                     system = "Cia402Motor",
-                    "get_rpdo - required_semantics #{}: {:?}", num, semantics
+                    motor = self.id.node_id.u8(),
+                    "get_rpdo - required_semantics #{}: {:?}",
+                    num,
+                    semantics
                 );
                 let mut values: [Option<PdoValue>; 4] = [const { None }; 4];
                 for semantic in semantics.iter().flatten() {
@@ -134,7 +157,12 @@ impl Cia402Motor {
                 let encoded = rpdo.encode(&values);
                 out[num] = Some(encoded);
             } else {
-                trace!(system = "Cia402Motor", "get_rpdo - rpdo #{} unmapped", num);
+                trace!(
+                    system = "Cia402Motor",
+                    motor = self.id.node_id.u8(),
+                    "get_rpdo - rpdo #{} unmapped",
+                    num
+                );
             }
         }
 
@@ -144,7 +172,11 @@ impl Cia402Motor {
     /// Central work scheduler for the Cia402Motor Controller state machine
     /// Schedules non-blocking (== non I/O) work for this motor
     pub fn tick(&mut self, ctx: &mut TickCtx) {
-        debug!(system = "Cia402Motor", "tick()",);
+        trace!(
+            system = "Cia402Motor",
+            motor = self.id.node_id.u8(),
+            "tick()",
+        );
         use ControllerState::*;
 
         // Schedule SDO manager work
@@ -155,11 +187,21 @@ impl Cia402Motor {
             Faulted(e) => {
                 // TODO: decide what to do here?
                 // GantryAxis should know about this for sure, to prevent skew
-
-                warn!(system = "Cia402Motor", "Faulted: {:?}", e);
+                warn!(
+                    system = "Cia402Motor",
+                    motor = self.id.node_id.u8(),
+                    "Faulted: {:?}",
+                    e
+                );
+                panic!("Cia402Motor controller state = Faulted: {:?}", e);
             }
 
             Operating => {
+                trace!(
+                    system = "Cia402Motor",
+                    motor = self.id.node_id.u8(),
+                    "Control SM: Operating",
+                );
                 // Check if setpoint is new & requires opmode switch
                 let new_opmode = self.active_setpoint.required_opmode();
                 if self.motor_state.opmode != new_opmode {
@@ -187,11 +229,12 @@ impl Cia402Motor {
                 }
             }
 
-            Configuring => {
+            Configuring(started) => {
                 debug_assert!(self.active_script.is_some());
                 let Some(script) = self.active_script.as_mut() else {
                     error!(
                         system = "Cia402Motor",
+                        motor = self.id.node_id.u8(),
                         "In Configuring state but no active script"
                     );
                     self.fault(MotorError::Logic);
@@ -199,46 +242,87 @@ impl Cia402Motor {
                 };
 
                 let step = &script.steps[script.cursor];
-                let done = match step {
-                    ScriptStep::QuickStop => self.motor_state.cia402_state.is_quick_stopped(), // picked up in rpdo
-                    ScriptStep::Nmt { expect, .. } => self.motor_state.nmt == *expect,
-                    ScriptStep::Sdo(_) => match self.sdo.poll() {
-                        // non-blocking
-                        SdoPoll::Done(Ok(_)) => true,
-                        SdoPoll::Done(Err(e)) => {
-                            let err_script = script.clone();
-                            let err_step = step.clone();
-                            self.fault(MotorError::ScriptSdoError(err_step, err_script, e));
-                            return;
-                        }
-                        SdoPoll::Busy => false,
-                        SdoPoll::Idle => false,
-                    },
-                    ScriptStep::EnableOperation => {
-                        self.motor_state.cia402_state == Cia402State::OperationEnabled // picked up in rpdo
-                    }
-                    ScriptStep::DisableOperation => {
-                        self.motor_state.cia402_state == Cia402State::SwitchOnDisabled // picked up in rpdo
-                    }
-                    ScriptStep::Settle(d) => ctx.now - script.started >= *d,
-                };
 
-                if done {
-                    script.cursor += 1;
-                    if script.cursor >= script.steps.len() {
-                        // Finish current script
-                        self.finish_script();
-                    } else {
-                        // fires the entry action of the new step
-                        if let Err(e) = self.perform_step(ctx) {
-                            self.fault(e);
+                if *started {
+                    trace!(
+                        system = "Cia402Motor",
+                        motor = self.id.node_id.u8(),
+                        "Control SM: Configuring (step, purpose): ({:?}, {:?})",
+                        step,
+                        script.purpose
+                    );
+                    let done = match step {
+                        ScriptStep::QuickStop => self.motor_state.cia402_state.is_quick_stopped(), // picked up in rpdo
+                        ScriptStep::Nmt { expect, .. } => self.motor_state.nmt == *expect,
+                        ScriptStep::Sdo(_) => match self.sdo.poll() {
+                            // non-blocking
+                            SdoPoll::Done(Ok(_)) => true,
+                            SdoPoll::Done(Err(e)) => {
+                                let err_script = script.clone();
+                                let err_step = step.clone();
+                                self.fault(MotorError::ScriptSdoError(err_step, err_script, e));
+                                return;
+                            }
+                            SdoPoll::Busy => false,
+                            SdoPoll::Idle => false,
+                        },
+                        ScriptStep::EnableOperation => {
+                            self.motor_state.cia402_state == Cia402State::OperationEnabled // picked up in rpdo
                         }
+                        ScriptStep::DisableOperation => {
+                            self.motor_state.cia402_state == Cia402State::SwitchOnDisabled // picked up in rpdo
+                        }
+                        ScriptStep::Settle(d) => ctx.now - script.started >= *d,
+                    };
+
+                    if done {
+                        trace!(
+                            system = "Cia402Motor",
+                            motor = self.id.node_id.u8(),
+                            "Script is done!",
+                        );
+                        script.cursor += 1;
+                        if script.cursor >= script.steps.len() {
+                            // Finish current script
+                            self.finish_script();
+                        } else {
+                            // fires the entry action of the new step
+                            if let Err(e) = self.perform_step(ctx) {
+                                self.fault(e);
+                            }
+                        }
+                    // Check for timeout
+                    } else if ctx.now - script.started > step.timeout() {
+                        trace!(
+                            system = "Cia402Motor",
+                            motor = self.id.node_id.u8(),
+                            "Script deadline elapsed! (step, purpose): ({:?}, {:?})",
+                            step,
+                            script.purpose
+                        );
+
+                        let err_script = script.clone();
+                        let err_step = step.clone();
+                        self.fault(MotorError::ScriptTimeout(err_step, err_script.purpose));
+                    } else {
+                        trace!(
+                            system = "Cia402Motor",
+                            motor = self.id.node_id.u8(),
+                            "Script not done & deadline not elapsed",
+                        );
                     }
-                // Check for timeout
-                } else if ctx.now - script.started > step.timeout() {
-                    let err_script = script.clone();
-                    let err_step = step.clone();
-                    self.fault(MotorError::ScriptTimeout(err_step, err_script.purpose));
+                } else {
+                    trace!(
+                        system = "Cia402Motor",
+                        motor = self.id.node_id.u8(),
+                        "start new script: (step, purpose): ({:?}, {:?})",
+                        step,
+                        script.purpose
+                    );
+                    if let Err(e) = self.perform_step(ctx) {
+                        self.fault(e);
+                    }
+                    self.control_state = ControllerState::Configuring(true);
                 }
             }
         }
@@ -250,11 +334,20 @@ impl Cia402Motor {
         let Some(script) = self.active_script.as_mut() else {
             error!(
                 system = "Cia402Motor",
+                motor = self.id.node_id.u8(),
                 "In Configuring state but no active script"
             );
             return Err(MotorError::Logic);
         };
         let step = &script.steps[script.cursor];
+        trace!(
+            system = "Cia402Motor",
+            motor = self.id.node_id.u8(),
+            "perform_step: {:?} - purpose: {:?}",
+            step,
+            script.purpose
+        );
+
         match step {
             // Send NMT command directly on CAN
             ScriptStep::Nmt { cmd, .. } => {
@@ -278,11 +371,20 @@ impl Cia402Motor {
     }
 
     pub fn on_sync_feedback(&mut self) {
-        info!(system = "Cia402Motor", "on_sync_feedback");
+        info!(
+            system = "Cia402Motor",
+            motor = self.id.node_id.u8(),
+            "on_sync_feedback"
+        );
     }
 
     pub fn process_canopen_msg(&mut self, parsed: CanOpenFrame) {
-        tracing::trace!(system = "Cia402Motor", "process_canopen_msg({:?})", parsed);
+        tracing::trace!(
+            system = "Cia402Motor",
+            motor = self.id.node_id.u8(),
+            "process_canopen_msg({:?})",
+            parsed
+        );
         debug_assert!(
             parsed
                 .node_id
@@ -294,31 +396,50 @@ impl Cia402Motor {
 
         match parsed.msg {
             MessageType::EMCY(emcy) => {
-                warn!(system = "Cia402Motor", "Got EMCY msg: {:?}", emcy);
+                warn!(
+                    system = "Cia402Motor",
+                    motor = self.id.node_id.u8(),
+                    "Got EMCY msg: {:?}",
+                    emcy
+                );
             }
 
             MessageType::NmtControl(nmt_ctl) => {
                 info!(
                     system = "Cia402Motor",
-                    "Got NMT CONTROL (setpoint) MSG: {:?}", nmt_ctl
+                    motor = self.id.node_id.u8(),
+                    "Got NMT CONTROL (setpoint) MSG: {:?}",
+                    nmt_ctl
                 );
             }
 
             MessageType::NmtMonitor(nmt_mon) => {
                 info!(
                     system = "Cia402Motor",
-                    "Got NMT MONITOR (feedback) MSG: {:?}", nmt_mon
+                    motor = self.id.node_id.u8(),
+                    "Got NMT MONITOR (feedback) MSG: {:?}",
+                    nmt_mon
                 );
 
                 self.motor_state.nmt = nmt_mon.current_state;
             }
 
             MessageType::RSDO(s) => {
-                info!(system = "Cia402Motor", "Got RSDO {:?}", s);
+                info!(
+                    system = "Cia402Motor",
+                    motor = self.id.node_id.u8(),
+                    "Got RSDO {:?}",
+                    s
+                );
             }
 
             MessageType::TSDO(s) => {
-                info!(system = "Cia402Motor", "Got TSDO {:?}", s);
+                info!(
+                    system = "Cia402Motor",
+                    motor = self.id.node_id.u8(),
+                    "Got TSDO {:?}",
+                    s
+                );
                 self.sdo.on_tsdo(s);
             }
 
@@ -346,6 +467,7 @@ impl Cia402Motor {
                         Ok(_) => {
                             info!(
                                 system = "Cia402Motor",
+                                motor = self.id.node_id.u8(),
                                 "RPDO parsing & feedback update success for motor: {}",
                                 self.id.node_id.u8()
                             );
@@ -356,7 +478,12 @@ impl Cia402Motor {
                             }
                         }
                         Err(e) => {
-                            error!(system = "Cia402Motor", "Failed to parse RPDO: {}", e)
+                            error!(
+                                system = "Cia402Motor",
+                                motor = self.id.node_id.u8(),
+                                "Failed to parse RPDO: {}",
+                                e
+                            );
                         }
                     }
                 }
@@ -364,12 +491,18 @@ impl Cia402Motor {
 
             MessageType::Sync(_) => {
                 // Intentionally empty
-                trace!(system = "Cia402Motor", "parsed SYNC");
+                trace!(
+                    system = "Cia402Motor",
+                    motor = self.id.node_id.u8(),
+                    "parsed SYNC"
+                );
             }
             MessageType::Unknown(msg) => {
                 warn!(
                     system = "Cia402Motor",
-                    "Unknown CAN dataframe: {:?} - ignoring", msg
+                    motor = self.id.node_id.u8(),
+                    "Unknown CAN dataframe: {:?} - ignoring",
+                    msg
                 );
             }
         }
@@ -466,6 +599,7 @@ impl Cia402Motor {
             PdoSemantic::Other => {
                 warn!(
                     system = "Cia402Motor",
+                    motor = self.id.node_id.u8(),
                     "get_value_from_semantic() for PdoSemantic::Other"
                 );
                 panic!("get_value_from_semantic() for PdoSemantic::Other");
@@ -474,13 +608,20 @@ impl Cia402Motor {
 
         trace!(
             system = "Cia402Motor",
-            "get_value_from_semantic() for {:?} returns {:?}", semantic, out
+            motor = self.id.node_id.u8(),
+            "get_value_from_semantic() for {:?} returns {:?}",
+            semantic,
+            out
         );
         out
     }
 
     pub fn do_e_stop(&mut self) {
-        warn!(system = "Cia402Motor", "MOTOR ESTOP TRIGGERED");
+        warn!(
+            system = "Cia402Motor",
+            motor = self.id.node_id.u8(),
+            "MOTOR ESTOP TRIGGERED"
+        );
         // TODO: avoid rebuilding at runtime by allowing for const scripts
         let estop_script = Script::from_vec(
             script::estop::ESTOP_STEPS.iter().cloned().collect(),
@@ -492,14 +633,22 @@ impl Cia402Motor {
     fn run_script(&mut self, script: Script) {
         debug!(
             system = "Cia402Motor",
-            "{:?} -> Running script {:?}", script.purpose, script
+            motor = self.id.node_id.u8(),
+            "{:?} -> Running script {:?}",
+            script.purpose,
+            script
         );
         self.active_script = Some(script);
-        self.control_state = ControllerState::Configuring;
+        self.control_state = ControllerState::Configuring(false);
     }
 
     fn fault(&mut self, error: MotorError) {
-        error!(system = "Cia402Motor", "FAULT - {:?}", error);
+        error!(
+            system = "Cia402Motor",
+            motor = self.id.node_id.u8(),
+            "FAULT - {:?}",
+            error
+        );
         self.do_e_stop();
 
         self.control_state = Faulted(error);
@@ -510,6 +659,7 @@ impl Cia402Motor {
         let Some(script) = self.active_script.as_mut() else {
             error!(
                 system = "Cia402Motor",
+                motor = self.id.node_id.u8(),
                 "finish_script without active script"
             );
             self.fault(MotorError::Logic);
@@ -518,7 +668,9 @@ impl Cia402Motor {
 
         info!(
             system = "Cia402Motor",
-            "Finished {:?} script - Start Operating", script.purpose
+            motor = self.id.node_id.u8(),
+            "Finished {:?} script - Start Operating",
+            script.purpose
         );
         self.control_state = ControllerState::Operating;
     }

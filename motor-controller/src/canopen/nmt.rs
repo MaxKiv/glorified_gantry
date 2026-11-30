@@ -105,9 +105,7 @@ impl NmtFrame {
 
 #[cfg(test)]
 mod tests {
-    use crate::utils::setup_tracing_subscriber;
-
-    use super::*;
+    use crate::{canopen::nmt::NmtCommandSpecifier, utils::setup_tracing_subscriber};
 
     #[test]
     fn nmt_cmd_as_u8() {

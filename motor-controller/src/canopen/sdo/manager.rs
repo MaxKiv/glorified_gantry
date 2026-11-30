@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, info, trace, warn};
 
 use crate::{
     canopen::{
@@ -34,6 +34,7 @@ pub enum SdoManagerError {
     CommandQueueFull,
 }
 
+#[derive(Debug)]
 struct InFlight {
     cmd: SdoCommand,
     deadline: Instant,
@@ -227,10 +228,16 @@ impl SdoManager {
     /// SDO manager state machine work scheduler
     /// Schedules Non-blocking (== non IO) work
     pub fn tick(&mut self, ctx: &mut TickCtx) {
+        trace!(system = "SdoManager", "tick()");
+
         // Is there a current action
         match self.current.take() {
             None => {
                 // No current action; schedule a new SDO
+                trace!(
+                    system = "SdoManager",
+                    "no current action; try to schedule new SDO"
+                );
                 if let Ok(cmd) = self.cmd_queue.pop() {
                     // drop stale frames
                     self.events.clear();
@@ -251,16 +258,26 @@ impl SdoManager {
                             self.result = Some(Err(SdoFailure::Tx(e)));
                         }
                     }
+                } else {
+                    trace!(system = "SdoManager", "SDO queue empty");
                 }
             }
 
             Some(current) => {
                 // Drain a bounded number of events
+                trace!(
+                    system = "SdoManager",
+                    "current action: {:?} - checking events", current
+                );
+
                 for _ in 0..MAX_EVENTS_PER_TICK {
-                    let Ok(resp) = self.events.pop() else { break };
+                    let Ok(resp) = self.events.pop() else {
+                        trace!(system = "SdoManager", "No more events");
+                        break;
+                    };
                     // match (node, index, sub)
                     if resp.key() != current.cmd.key() {
-                        warn!("ignoring unrelated TSDO {resp:?}");
+                        warn!(system = "SdoManager", "ignoring unrelated TSDO {resp:?}");
                         continue;
                     }
                     self.result = Some(match resp {
@@ -272,9 +289,11 @@ impl SdoManager {
                 }
                 if ctx.now >= current.deadline {
                     // deadline expired, report failure
+                    warn!(system = "SdoManager", "Deadline expire: {:?}", current);
                     self.result = Some(Err(SdoFailure::Timeout));
                 } else {
                     // keep waiting
+                    trace!(system = "SdoManager", "keep waitin on {:?}", current);
                     self.current = Some(current);
                 }
             }

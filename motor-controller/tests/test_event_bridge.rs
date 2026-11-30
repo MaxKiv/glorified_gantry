@@ -1,6 +1,6 @@
-pub mod common;
-
 use tracing::*;
+
+pub mod common;
 
 #[cfg(test)]
 mod tests {
@@ -23,7 +23,7 @@ mod tests {
     ];
 
     #[test]
-    fn test_event_bridge() -> anyhow::Result<()> {
+    fn test_rt_startup() -> anyhow::Result<()> {
         setup_tracing_subscriber();
 
         let (rt_cmd_tx, rt_cmd_rx) = CmdChannel::<CMD_CH_SIZE>::new()?;

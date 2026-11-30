@@ -1,4 +1,4 @@
-use tracing::{debug, info};
+use tracing::{debug, info, trace};
 use uom::si::f64::Length;
 
 use crate::{
@@ -39,6 +39,8 @@ pub struct GantryAxis {
 
 impl GantryAxis {
     pub fn start_parametrised(cfg: AxisConfig) -> Self {
+        trace!(system = "Axis", "start_parametrised()");
+
         // Start master
         let axis = cfg.axis;
         let scaling = cfg.scaling;
@@ -84,7 +86,7 @@ impl GantryAxis {
 
     /// Schedules non-blocking (== non I/O) work for all motors in this axis
     pub fn tick(&mut self, ctx: &mut TickCtx) {
-        debug!(system = "Axis", "tick()",);
+        trace!(system = "Axis", "tick()",);
         for motor in self.get_axis_motors_mut() {
             motor.tick(ctx);
         }

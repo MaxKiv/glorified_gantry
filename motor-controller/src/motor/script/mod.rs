@@ -42,7 +42,7 @@ impl ScriptStep {
     }
 
     pub fn timeout(&self) -> Duration {
-        const TIMEOUT: Duration = Duration::from_millis(100);
+        const TIMEOUT: Duration = Duration::from_millis(10);
         TIMEOUT
     }
 }
