@@ -5,11 +5,11 @@ use tracing::*;
 #[cfg(test)]
 mod tests {
 
+    use super::*;
+
+    use motor_controller::gantry::setpoint::GantrySetpoint;
     use motor_controller::{
-        frontend::{
-            CMD_CH_SIZE, EVENT_CH_SIZE, GantryFrontend,
-            cmd::{GantryCommand, GantrySetpoint},
-        },
+        frontend::{CMD_CH_SIZE, EVENT_CH_SIZE, GantryFrontend, cmd::GantryCommand},
         oms::{
             position::{PositionFlagsCW, PositionFlagsSW, PositionSetpoint},
             setpoint::Setpoint,
@@ -19,8 +19,6 @@ mod tests {
     };
 
     use crate::common::setup_tracing_subscriber;
-
-    use super::*;
 
     pub const TEST_CMDS: &[GantryCommand] = &[
         GantryCommand::Idle,

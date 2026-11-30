@@ -9,14 +9,12 @@ pub mod timerfd;
 
 #[cfg(test)]
 mod tests {
+    use tracing::info;
+
     use crate::{
         consts::{RT_CONFIG, cfg::TEST_GANTRY_CFG},
         frontend::cmd::GantryCommand,
-        rt::{
-            cmd::{RtCommand, channel::CmdChannel},
-            engine::RtEngine,
-            event::event_channel,
-        },
+        rt::{cmd::channel::CmdChannel, engine::RtEngine, event::event_channel},
         utils::setup_tracing_subscriber,
     };
 

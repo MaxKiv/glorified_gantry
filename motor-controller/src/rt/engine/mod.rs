@@ -15,15 +15,14 @@ use crate::{
     gantry::{Gantry, cfg::GantryCfg, setpoint::GantrySetpoint},
     motor::ctx::TickCtx,
     rt::{
-        RtError,
         cmd::channel::CmdReceiver,
         engine::{
             cycle_rx::{CyclePhase, CycleState},
             fds::RtEngineFds,
         },
+        error::RtError,
         event::EventSender,
         feedback::CycleFeedback,
-        timekeeper::CycleTiming,
         timerfd::{TimerFd, TimerType},
     },
 };

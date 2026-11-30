@@ -6,17 +6,8 @@ use tracing::*;
 mod tests {
 
     use motor_controller::{
-        frontend::{
-            CMD_CH_SIZE, EVENT_CH_SIZE, GantryFrontend,
-            cmd::{GantryCommand, GantrySetpoint},
-            event::GantryEvent,
-        },
-        oms::{
-            position::{PositionFlagsCW, PositionFlagsSW, PositionSetpoint},
-            setpoint::Setpoint,
-            torque::TorqueSetpoint,
-        },
-        rt::{cmd::channel::CmdChannel, engine::RtEngine, event::event_channel},
+        frontend::{CMD_CH_SIZE, EVENT_CH_SIZE, GantryFrontend, event::GantryEvent},
+        rt::{cmd::channel::CmdChannel, event::event_channel},
     };
     use tokio::sync::{Barrier, broadcast::error::TryRecvError};
 

@@ -238,7 +238,7 @@ impl Cia402Motor {
                 } else if ctx.now - script.started > step.timeout() {
                     let err_script = script.clone();
                     let err_step = step.clone();
-                    self.fault(MotorError::ScriptTimeout(err_step, err_script));
+                    self.fault(MotorError::ScriptTimeout(err_step, err_script.purpose));
                 }
             }
         }
