@@ -1,0 +1,8 @@
+gantry:
+  ros__parameters:
+    can_interface: vcan0
+    profile: test
+    control_mode: position
+    watchdog_ms: 500
+    owner: gantry-ros2-cyclic
+    joint_names: ["x", "y", "z"]

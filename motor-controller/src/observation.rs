@@ -97,6 +97,7 @@ pub struct NodeSnapshot {
     pub cycle: u64,
     pub rt_state: RtState,
     pub estop_latched: bool,
+    pub watchdog_latched: bool,
     pub nodes: NodeList,
 }
 

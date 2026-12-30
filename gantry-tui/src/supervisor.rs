@@ -18,6 +18,7 @@ use motor_controller::frontend::{
     event::GantryEvent,
 };
 use motor_controller::gantry::cfg::GantryCfg;
+use motor_controller::lifecycle::DriverLease;
 use motor_controller::observation::NodeSnapshot;
 use motor_controller::rt::cmd::channel::CmdChannel;
 use motor_controller::rt::engine::RtEngine;
@@ -118,6 +119,7 @@ impl Drop for ControllerHandle {
 }
 
 struct ActiveSession {
+    _lease: DriverLease,
     cmd_tx: mpsc::Sender<CommandRequest>,
     event_rx: broadcast::Receiver<GantryEvent>,
     joinset: JoinSet<Result<(), GantryFrontendError>>,
@@ -330,6 +332,7 @@ impl Actor {
     }
 
     fn create_session(&self, interface: &str, profile: Profile) -> Result<ActiveSession, String> {
+        let lease = DriverLease::acquire(interface, "gantry-tui").map_err(|error| error.to_string())?;
         let cfg: GantryCfg = match profile {
             Profile::Test => TEST_GANTRY_CFG,
             Profile::Demo => DEMO_GANTRY_CFG,
@@ -355,6 +358,7 @@ impl Actor {
         let monitor = tokio::task::spawn_blocking(move || rt_handle.join());
 
         Ok(ActiveSession {
+            _lease: lease,
             cmd_tx,
             event_rx,
             joinset,

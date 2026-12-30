@@ -95,6 +95,8 @@ pub struct RtEngine {
     operational_reported: bool,
     active_command_completed: bool,
     estop_latched: bool,
+    cyclic_deadline: Option<Instant>,
+    watchdog_latched: bool,
     active_trajectory: Option<ActiveTrajectory>,
 
     stats: BusStatistics,
@@ -204,6 +206,8 @@ impl RtEngine {
             operational_reported: false,
             active_command_completed: false,
             estop_latched: false,
+            cyclic_deadline: None,
+            watchdog_latched: false,
             active_trajectory: None,
             stats,
             last_can_counters: CanBusCounters::default(),
@@ -515,16 +519,17 @@ impl RtEngine {
         let mut processed_command = false;
         while let Ok(request) = self.cmd_queue.pop() {
             processed_command = true;
+            let deadline = request.deadline;
             let cmd = request.command;
             let is_shutdown = matches!(cmd, GantryCommand::Shutdown);
             let accepted = match &cmd {
                 GantryCommand::CyclicSetpoint(gantry_setpoint) => {
-                    if !self.estop_latched {
+                    if !self.estop_latched && !self.watchdog_latched {
                         self.gantry.new_gantry_setpoint(gantry_setpoint.clone());
                         self.active_trajectory = None;
                         self.state = RtState::Cyclic;
                     }
-                    !self.estop_latched
+                    !self.estop_latched && !self.watchdog_latched
                 }
                 GantryCommand::Setpoint(gantry_setpoint) => {
                     if !self.estop_latched {
@@ -572,6 +577,21 @@ impl RtEngine {
             };
 
             if accepted {
+                if matches!(&cmd, GantryCommand::CyclicSetpoint(_)) {
+                    self.cyclic_deadline = deadline;
+                } else {
+                    self.cyclic_deadline = None;
+                    if matches!(
+                        &cmd,
+                        GantryCommand::Idle
+                            | GantryCommand::Home
+                            | GantryCommand::ResetEstop
+                            | GantryCommand::Setpoint(_)
+                    ) {
+                        self.watchdog_latched = false;
+                    }
+                }
+
                 // A newly accepted request replaces an outstanding command.
                 // Report that displacement explicitly before announcing the
                 // new request, so consumers never wait forever for the old one.
@@ -611,10 +631,15 @@ impl RtEngine {
                     "Ignoring command while ESTOP is latched: {:?}", cmd
                 );
                 if let Some(id) = request.id {
+                    let reason = if self.estop_latched {
+                        CommandRejection::EstopLatched
+                    } else {
+                        CommandRejection::WatchdogLatched
+                    };
                     self.emit_command_outcome(
                         id,
                         cmd.clone(),
-                        CommandDisposition::Rejected(CommandRejection::EstopLatched),
+                        CommandDisposition::Rejected(reason),
                     );
                 }
             }
@@ -630,6 +655,32 @@ impl RtEngine {
                 let mut ctx = TickCtx::new(&mut self.canopen);
                 self.gantry.tick(&mut ctx);
             }
+        }
+
+        // A streamed cyclic command is a lease, not a permanent setpoint.
+        // Expiry is evaluated by the RT thread so a stalled or vanished
+        // frontend cannot leave the last velocity or torque command active.
+        if self
+            .cyclic_deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            self.cyclic_deadline = None;
+            self.watchdog_latched = true;
+            self.gantry.new_gantry_setpoint(GantrySetpoint::new_idle());
+            self.active_trajectory = None;
+            self.set_rt_state(RtState::Idle);
+            if !self.active_command_completed
+                && let Some(id) = self.current_request_id.take()
+            {
+                self.emit_command_outcome(
+                    id,
+                    self.current_cmd.clone(),
+                    CommandDisposition::Failed("cyclic command watchdog expired".into()),
+                );
+            }
+            self.current_cmd = GantryCommand::Idle;
+            self.active_command_completed = true;
+            warn!(system = "RtEngine", "cyclic command watchdog expired; motors commanded idle");
         }
 
         if self.active_trajectory.is_some()
@@ -937,6 +988,7 @@ impl RtEngine {
                 cycle: cycle_timing.cycle_number(),
                 rt_state: self.state,
                 estop_latched: self.estop_latched,
+                watchdog_latched: self.watchdog_latched,
                 nodes: self.gantry.collect_node_list(),
             };
             self.event_tx.push(GantryEvent::Nodes(nodes));

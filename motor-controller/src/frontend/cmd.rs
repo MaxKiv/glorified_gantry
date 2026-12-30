@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use crate::gantry::setpoint::GantrySetpoint;
 use crate::trajectory::GantryTrajectory;
 
@@ -33,18 +35,31 @@ pub type CommandId = u64;
 pub struct CommandRequest {
     pub id: Option<CommandId>,
     pub command: GantryCommand,
+    /// Monotonic expiry for a streamed cyclic command. The RT engine applies
+    /// Idle when the deadline passes, independently of the submitting thread.
+    pub deadline: Option<Instant>,
 }
 
 impl CommandRequest {
     pub fn untagged(command: GantryCommand) -> Self {
-        Self { id: None, command }
+        Self {
+            id: None,
+            command,
+            deadline: None,
+        }
     }
 
     pub fn tagged(id: CommandId, command: GantryCommand) -> Self {
         Self {
             id: Some(id),
             command,
+            deadline: None,
         }
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.deadline = Some(Instant::now() + timeout);
+        self
     }
 }
 
@@ -60,6 +75,9 @@ pub enum CommandRejection {
     EstopLatched,
     /// The RT engine had no room in its internal fixed-size request queue.
     RtQueueFull,
+    /// A streamed cyclic command missed its deadline. An explicit Idle,
+    /// Home or ResetEstop is required before cyclic commands are accepted.
+    WatchdogLatched,
 }
 
 impl std::fmt::Display for CommandRejection {
@@ -67,6 +85,9 @@ impl std::fmt::Display for CommandRejection {
         match self {
             CommandRejection::EstopLatched => f.write_str("ESTOP is latched"),
             CommandRejection::RtQueueFull => f.write_str("RT command queue is full"),
+            CommandRejection::WatchdogLatched => {
+                f.write_str("cyclic command watchdog is latched")
+            }
         }
     }
 }
