@@ -47,7 +47,7 @@ mod tests {
 
         info!("Starting RT engine");
         let rt_engine = RtEngine::start(
-            String::from("can0"),
+            common::can_interface(),
             rt_cmd_rx,
             rt_event_tx,
             gantry_cfg.clone(),

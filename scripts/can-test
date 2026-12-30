@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Usage: scripts/can-test [--interface <iface>] [cargo test args...]
+
+Run cargo test with CAN_INTERFACE set for workspace integration tests.
+
+Options:
+  -i, --interface <iface>  SocketCAN interface to use (default: can0)
+  -h, --help               Show this help
+
+Examples:
+  scripts/can-test --interface vcan0 -p gantry-cia402 --test pos -- --nocapture
+  scripts/can-test -i can0 -p gantry-axis --test home
+EOF
+}
+
+interface="${CAN_INTERFACE:-can0}"
+cargo_args=()
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -i|--interface)
+            if [[ $# -lt 2 ]]; then
+                echo "error: $1 requires an interface name" >&2
+                exit 2
+            fi
+            interface="$2"
+            shift 2
+            ;;
+        --interface=*)
+            interface="${1#--interface=}"
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --)
+            cargo_args+=("--")
+            shift
+            cargo_args+=("$@")
+            break
+            ;;
+        *)
+            cargo_args+=("$1")
+            shift
+            ;;
+    esac
+done
+
+if [[ -z "$interface" ]]; then
+    echo "error: CAN interface must not be empty" >&2
+    exit 2
+fi
+
+export CAN_INTERFACE="$interface"
+echo "Using CAN_INTERFACE=$CAN_INTERFACE" >&2
+exec cargo test "${cargo_args[@]}"

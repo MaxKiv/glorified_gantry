@@ -4,13 +4,11 @@ use tracing::*;
 
 #[cfg(test)]
 mod tests {
-    
+
     use gantry_cia402::driver::{identifier::Cia402Identifier, startup::params::TEST_PARAMS};
     use gantry_demo::config::{
-        DEMO_SETUP_DEVICE_NAME, TEST_SETUP_MOTOR_TYPE,
-        TEST_SETUP_PROFILE_NUMBER,
+        DEMO_SETUP_DEVICE_NAME, TEST_SETUP_MOTOR_TYPE, TEST_SETUP_PROFILE_NUMBER,
     };
-    
 
     use gantry_axis::{
         axis::{Axis, AxisConfig},
@@ -45,7 +43,7 @@ mod tests {
         gantry_demo::setup_tracing();
 
         info!("Starting can interface");
-        let (canopen, _) = oze_canopen::canopen::start(String::from("can0"), Some(1_000_000));
+        let (canopen, _) = oze_canopen::canopen::start(common::can_interface(), Some(1_000_000));
 
         let gantry_init_result = Gantry::start(canopen, BAD_CONFIG).await;
 

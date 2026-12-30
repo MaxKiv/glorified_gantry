@@ -12,6 +12,50 @@ use tracing_subscriber::FmtSubscriber;
 use tracing_subscriber::fmt::*;
 use tracing_subscriber::{fmt::format::Writer, registry::LookupSpan};
 
+/// Default CAN interface used by workspace integration tests.
+pub const DEFAULT_TEST_CAN_INTERFACE: &str = "can0";
+
+/// Return the CAN interface configured for integration tests.
+///
+/// The interface can be selected with the `CAN_INTERFACE` environment variable
+/// (or the `CAN_IFACE` alias), for example:
+///
+/// ```text
+/// CAN_INTERFACE=vcan0 cargo test -p gantry-cia402 --test pos
+/// ```
+///
+/// A `--interface <name>` / `--interface=<name>` / `-i <name>` argument is also
+/// recognised when present in the test process arguments. When nothing is set,
+/// tests default to [`DEFAULT_TEST_CAN_INTERFACE`].
+pub fn test_can_interface() -> String {
+    if let Ok(interface) = std::env::var("CAN_INTERFACE").or_else(|_| std::env::var("CAN_IFACE")) {
+        let interface = interface.trim();
+        if !interface.is_empty() {
+            return interface.to_owned();
+        }
+    }
+
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let value = if let Some(value) = arg.strip_prefix("--interface=") {
+            Some(value.to_owned())
+        } else if arg == "--interface" || arg == "-i" {
+            args.next()
+        } else {
+            None
+        };
+
+        if let Some(value) = value {
+            let value = value.trim();
+            if !value.is_empty() {
+                return value.to_owned();
+            }
+        }
+    }
+
+    DEFAULT_TEST_CAN_INTERFACE.to_owned()
+}
+
 /// Sets up the tracing logging library
 pub fn setup_tracing() {
     // Default: info, can be overridden via RUST_LOG

@@ -12,8 +12,6 @@ mod tests {
         od::{access::AccessType, entry::ODEntry, mappable::MappableType, value::ODValue},
     };
 
-    
-
     use super::*;
 
     /// Target position [counts] (default 3600 counts = 1 rev)
@@ -42,7 +40,7 @@ mod tests {
         let node_id = identifier.node_id;
 
         info!("Starting can interface");
-        let (canopen, _) = oze_canopen::canopen::start(String::from("can0"), Some(1000000));
+        let (canopen, _) = oze_canopen::canopen::start(common::can_interface(), Some(1000000));
 
         info!("Initializing Cia402Driver for motor driver at node id {node_id}");
         let sync_master = SyncMaster::init(canopen.clone());

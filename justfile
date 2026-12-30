@@ -15,9 +15,9 @@ clean:
 check:
     cargo check
 
-# Run a CANopen sniffer
-snif:
-    cargo run -p gantry-sniffer
+# Run a CANopen sniffer (e.g. `just snif` for can0 or `just snif vcan0`)
+snif interface="can0":
+    cargo run -p gantry-sniffer -- --interface {{interface}}
 
 # Show the current canbus load
 show-can-load:

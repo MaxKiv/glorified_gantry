@@ -11,15 +11,15 @@ mod tests {
         axis::setpoint::{AxisSetpoint, PositionSetpoint},
         command::GantryCommand,
         event::util::{
-                HOME_TIMEOUT, TIMEOUT, send_cmd_and_wait_until_gantry_command_completed,
-                wait_until_cmd_completed,
-            },
+            HOME_TIMEOUT, TIMEOUT, send_cmd_and_wait_until_gantry_command_completed,
+            wait_until_cmd_completed,
+        },
         gantry::Gantry,
     };
     use gantry_demo::config::*;
     use gantry_ros2::bridge::Ros2Bridge;
     use r2r::geometry_msgs::msg::Vector3;
-    
+
     use uom::si::{
         f64::{Length, Velocity},
         length::millimeter,
@@ -37,7 +37,7 @@ mod tests {
         gantry_demo::setup_tracing();
 
         info!("Starting can interface");
-        let (canopen, _) = oze_canopen::canopen::start(String::from("can0"), Some(1_000_000));
+        let (canopen, _) = oze_canopen::canopen::start(common::can_interface(), Some(1_000_000));
 
         info!("Start Gantry, this initializes all axis motors using the given configs");
         let gantry = Gantry::start(canopen, TEST_CONFIG).await?;

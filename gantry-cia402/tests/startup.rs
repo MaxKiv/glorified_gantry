@@ -1,6 +1,5 @@
 pub mod common;
 
-
 use tracing::*;
 
 #[cfg(test)]
@@ -8,9 +7,9 @@ mod tests {
 
     use gantry_axis::sync::SyncMaster;
     use gantry_cia402::driver::{
-            builder::Cia402DriverBuilder, event::MotorEvent,
-            receiver::subscriber::wait_for_event, state::Cia402State,
-        };
+        builder::Cia402DriverBuilder, event::MotorEvent, receiver::subscriber::wait_for_event,
+        state::Cia402State,
+    };
 
     use crate::common::{COMMS_TIMEOUT, PARAMS};
 
@@ -24,7 +23,7 @@ mod tests {
         let node_id = identifier.node_id;
 
         info!("Starting can interface");
-        let (canopen, _) = oze_canopen::canopen::start(String::from("can0"), Some(1000000));
+        let (canopen, _) = oze_canopen::canopen::start(common::can_interface(), Some(1000000));
 
         info!("Initializing Cia402Driver for motor driver at node id {node_id}");
         let sync_master = SyncMaster::init(canopen.clone());

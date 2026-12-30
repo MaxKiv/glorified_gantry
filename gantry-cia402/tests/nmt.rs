@@ -27,7 +27,7 @@ mod tests {
         let node_id = identifier.node_id;
 
         info!("Starting can interface");
-        let (canopen, _) = oze_canopen::canopen::start(String::from("can0"), Some(1000000));
+        let (canopen, _) = oze_canopen::canopen::start(common::can_interface(), Some(1000000));
 
         info!("Starting CANOpen sniffer");
         task::spawn(log_canopen_pretty(canopen.clone()));

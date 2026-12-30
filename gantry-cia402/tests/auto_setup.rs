@@ -29,7 +29,7 @@ mod tests {
         let _node_id = NODE_ID;
 
         info!("Starting can interface");
-        let (canopen, _) = oze_canopen::canopen::start(String::from("can0"), Some(1000000));
+        let (canopen, _) = oze_canopen::canopen::start(common::can_interface(), Some(1000000));
 
         let sync_master = SyncMaster::init(canopen.clone());
         let _sync_rx = sync_master.get_sync_receiver();

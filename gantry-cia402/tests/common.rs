@@ -27,7 +27,10 @@ use tokio::{
 use tracing::*;
 
 // Default test parameters
-pub const CAN_INTERFACE: &str = "can0";
+pub fn can_interface() -> String {
+    gantry_demo::test_can_interface()
+}
+
 pub const CAN_BITRATE: u32 = 1_000_000;
 pub const TEST_MOTOR: Cia402Identifier = Cia402Identifier {
     node_id: 1,

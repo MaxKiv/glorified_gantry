@@ -66,3 +66,7 @@ impl Ros2TestNode {
         Ok(bridge)
     }
 }
+
+pub fn can_interface() -> String {
+    gantry_demo::test_can_interface()
+}

@@ -1,6 +1,5 @@
 use gantry_axis::{
-    command::GantryCommand,
-    event::util::send_cmd_and_wait_until_gantry_command_completed,
+    command::GantryCommand, event::util::send_cmd_and_wait_until_gantry_command_completed,
     gantry::Gantry,
 };
 use tokio::time::Duration;
@@ -35,4 +34,8 @@ pub async fn test_gantry_cmds(
     info!("Gantry test {} completed succesfully", name);
 
     Ok(())
+}
+
+pub fn can_interface() -> String {
+    gantry_demo::test_can_interface()
 }

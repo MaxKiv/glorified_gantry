@@ -15,7 +15,8 @@ const NODE_ID: u8 = 3;
 /// Useful to see if your socketCAN setup is correct (if not: run `just setup-can`)
 async fn test_sdo_cia402_transitions_logic() -> Result<(), TestError> {
     info!("Starting can interface");
-    let (interface, mut handles) = oze_canopen::canopen::start(String::from("can0"), Some(1000000));
+    let (interface, mut handles) =
+        oze_canopen::canopen::start(common::can_interface(), Some(1000000));
 
     info!("Starting test, Sending NMT Operational to node id {NODE_ID}");
     // Motor boots into NMT::PreOperational -> Set motor to NMT::Operational

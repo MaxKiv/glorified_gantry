@@ -33,3 +33,7 @@ pub async fn test_gantry_cmds(
 
     Ok(())
 }
+
+pub fn can_interface() -> String {
+    gantry_demo::test_can_interface()
+}

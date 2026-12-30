@@ -41,7 +41,7 @@ mod tests {
         gantry_demo::setup_tracing();
 
         info!("Starting can interface");
-        let (canopen, _) = oze_canopen::canopen::start(String::from("can0"), Some(1_000_000));
+        let (canopen, _) = oze_canopen::canopen::start(common::can_interface(), Some(1_000_000));
 
         info!("Starting gantry");
         let cfg = YZ_CONFIG;

@@ -12,8 +12,6 @@ mod tests {
     };
     use gantry_demo::config::{DeviceName, TEST_SETUP_MOTOR_TYPE};
 
-    
-
     use super::*;
 
     pub const INVALID_DEVICE_NAME: DeviceName = "BadName";
@@ -32,7 +30,7 @@ mod tests {
         let node_id = identifier.node_id;
 
         info!("Starting can interface");
-        let (canopen, _) = oze_canopen::canopen::start(String::from("can0"), Some(1000000));
+        let (canopen, _) = oze_canopen::canopen::start(common::can_interface(), Some(1000000));
 
         info!("Initializing Cia402Driver for motor driver at node id {node_id}");
         let sync_master = SyncMaster::init(canopen.clone());

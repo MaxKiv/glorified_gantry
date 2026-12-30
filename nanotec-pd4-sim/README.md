@@ -80,28 +80,46 @@ acknowledgement of a state-change command, it also sends a `0x700+node` state
 frame after each NMT transition by default. Use `--no-state-notifications` to
 match a strictly heartbeat/boot-up-only device.
 
-### Using with the existing workspace drivers
+### Running integration tests against the simulator
 
-The `gantry-cia402` / `gantry-axis` integration tests use node ID `1` and the
-test device name `PD4-E591L42-E-65-2`. Override the default for those tests:
+The workspace integration tests accept the CAN interface through the
+`CAN_INTERFACE` environment variable (`CAN_IFACE` is also accepted) and default
+to `can0` when it is not set. The `gantry-cia402` / `gantry-axis` tests expect
+node ID `1` and device name `PD4-E591L42-E-65-2`, so start the simulator with
+that device name when using `vcan0`:
 
 ```bash
-# interface name expected by the existing tests is can0
-sudo ip link add dev can0 type vcan    # if it does not exist yet
-sudo ip link set dev can0 up
+# terminal 1: create vcan0 once (needs root/capability)
+just setup-vcan
 
-cargo run -p nanotec-pd4-sim -- --interface can0 --node-id 1 \
+# terminal 1: run the simulator on vcan0
+cargo run -p nanotec-pd4-sim -- --interface vcan0 --node-id 1 \
     --device-name PD4-E591L42-E-65-2
 ```
 
-Then run a driver integration test in another terminal, for example:
+Then run a driver integration test in another terminal:
 
 ```bash
-cargo test -p gantry-cia402 --test cia
-cargo test -p gantry-cia402 --test home
-cargo test -p gantry-cia402 --test pos
-cargo test -p gantry-cia402 --test torque
+# Run the profile-position test against the simulator on vcan0
+CAN_INTERFACE=vcan0 cargo test -p gantry-cia402 --test pos -- --nocapture
+
+# Other examples
+CAN_INTERFACE=vcan0 cargo test -p gantry-cia402 --test cia
+CAN_INTERFACE=vcan0 cargo test -p gantry-cia402 --test home
+CAN_INTERFACE=vcan0 cargo test -p gantry-cia402 --test torque
 ```
+
+`scripts/can-test` wraps `cargo test` and accepts an explicit `--interface`
+flag, passing the selected interface via `CAN_INTERFACE`:
+
+```bash
+scripts/can-test --interface vcan0 -p gantry-cia402 --test pos -- --nocapture
+scripts/can-test -i can0 -p gantry-axis --test pos
+```
+
+Rust's built-in test harness rejects unknown command-line options, so use
+`CAN_INTERFACE=...` or the `scripts/can-test` wrapper rather than passing
+`--interface` directly to a test binary.
 
 Note: when the master configures a bitrate, the workspace CANopen layer may
 briefly bring the interface down/up. The simulator tolerates that and keeps
@@ -125,6 +143,10 @@ cansend vcan0 601#4008100000000000
 ```bash
 cargo test -p nanotec-pd4-sim
 ```
+
+Workspace integration tests can be pointed at either `can0` or `vcan0` with
+`CAN_INTERFACE=<iface>` (or `scripts/can-test --interface <iface> ...`). See
+[Running integration tests against the simulator](#running-integration-tests-against-the-simulator).
 
 The protocol test-suite runs entirely in memory and covers NMT/heartbeat/node
 guarding, SDO expedited/segmented transfers and abort codes, PDO mapping

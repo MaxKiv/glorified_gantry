@@ -4,7 +4,7 @@ use tracing::*;
 
 #[cfg(test)]
 mod tests {
-    
+
     use gantry_demo::config::TEST_CONFIG;
     use std::time::Duration;
     use tokio::time;
@@ -20,7 +20,7 @@ mod tests {
         gantry_demo::setup_tracing();
 
         info!("Starting can interface");
-        let (canopen, _) = oze_canopen::canopen::start(String::from("can0"), Some(1_000_000));
+        let (canopen, _) = oze_canopen::canopen::start(common::can_interface(), Some(1_000_000));
 
         let cfg = TEST_CONFIG;
         let gantry = Gantry::start(canopen, cfg).await?;

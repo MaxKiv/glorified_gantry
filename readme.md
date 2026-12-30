@@ -44,11 +44,32 @@ Or manual setup:
 
 ## Run the CANopen sniffer to view CANOpen traffic
 
-`just snif` or `cargo run -p gantry-sniffer`
+```bash
+# Physical CAN interface (default can0)
+just snif
+cargo run -p gantry-sniffer -- --interface can0
 
-## Run integration tests (requires connected hardware)
+# Virtual CAN interface, for example alongside nanotec-pd4-sim
+just snif vcan0
+cargo run -p gantry-sniffer -- --interface vcan0
+CAN_INTERFACE=vcan0 cargo run -p gantry-sniffer
+```
 
-`cargo test -p gantry-cia402 --test basic`
+Run `cargo run -p gantry-sniffer -- --help` to see all options.
+
+## Run integration tests
+
+Integration tests default to `can0` and can be pointed at `vcan0` (or another
+SocketCAN interface) with `CAN_INTERFACE`:
+
+```bash
+CAN_INTERFACE=vcan0 cargo test -p gantry-cia402 --test pos -- --nocapture
+# Equivalent helper with an explicit --interface flag:
+scripts/can-test --interface vcan0 -p gantry-cia402 --test pos -- --nocapture
+```
+
+See [Simulating a drive on SocketCAN/vcan](#simulating-a-drive-on-socketcanvcan)
+for running the simulator alongside the tests.
 
 # Architecture Overview
 
@@ -353,7 +374,17 @@ for the full feature list, options and examples.
 just setup-vcan
 cargo run -p nanotec-pd4-sim -- --interface vcan0 --node-id 1 --trace
 cargo test -p nanotec-pd4-sim
+
+# In another terminal, run an integration test against vcan0
+CAN_INTERFACE=vcan0 cargo test -p gantry-cia402 --test pos -- --nocapture
+# Or use the wrapper with an explicit --interface flag:
+scripts/can-test --interface vcan0 -p gantry-cia402 --test pos -- --nocapture
 ```
+
+Integration tests use the interface in `CAN_INTERFACE` (default `can0`).
+For the existing `gantry-cia402`/`gantry-axis` tests against the simulator,
+start it with their test device name:
+`cargo run -p nanotec-pd4-sim -- --interface vcan0 --node-id 1 --device-name PD4-E591L42-E-65-2`.
 
 # Testing
 
