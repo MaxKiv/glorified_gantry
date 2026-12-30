@@ -373,6 +373,8 @@ for the full feature list, options and examples.
 ```bash
 just setup-vcan
 cargo run -p nanotec-pd4-sim -- --interface vcan0 --node-id 1 --trace
+# Adjust the physics timebase (>1 faster tests, <1 slower visualisation):
+cargo run -p nanotec-pd4-sim -- --interface vcan0 --node-id 1 --timebase 2
 cargo test -p nanotec-pd4-sim
 
 # In another terminal, run an integration test against vcan0

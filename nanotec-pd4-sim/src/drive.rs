@@ -46,6 +46,16 @@ pub struct Pd4Config {
     /// disabled (0x1017 = 0), matching the behaviour expected by the drivers
     /// in this workspace.
     pub nmt_state_notifications: bool,
+    /// Multiplier between wall-clock time and simulated physics time.
+    ///
+    /// `1.0` runs in real time, values `> 1.0` make the physics run faster
+    /// (useful for shortening tests), and values in `(0, 1)` make it slower
+    /// (useful for visualisation). CANopen timers such as heartbeats and PDO
+    /// event timers remain in wall-clock time.
+    pub physics_timebase: f64,
+    /// First-order response time constant of the simulated torque in
+    /// simulated time. Torque never jumps instantaneously to its target.
+    pub torque_time_constant: Duration,
 }
 
 impl Default for Pd4Config {
@@ -58,6 +68,8 @@ impl Default for Pd4Config {
             homing_duration: Duration::from_millis(25),
             velocity_scale: 60,
             nmt_state_notifications: true,
+            physics_timebase: 1.0,
+            torque_time_constant: Duration::from_millis(5),
         }
     }
 }
@@ -170,9 +182,9 @@ pub struct Pd4Drive {
     prev_cw: u16,
     active_mode: i8,
 
-    position: i32,
-    velocity: i32,
-    torque_actual: i16,
+    position: f64,
+    velocity: f64,
+    torque_actual: f64,
     pp: PpState,
     homing: HomingState,
     torque: TorqueState,
@@ -187,6 +199,7 @@ pub struct Pd4Drive {
 
     sync_counter: u32,
     last_tick: Option<Duration>,
+    physics_time: Duration,
 }
 
 impl Pd4Drive {
@@ -194,6 +207,14 @@ impl Pd4Drive {
         assert!(
             (1..=127).contains(&config.node_id),
             "CANopen node id must be in 1..=127"
+        );
+        assert!(
+            config.physics_timebase.is_finite() && config.physics_timebase > 0.0,
+            "physics timebase must be finite and positive"
+        );
+        assert!(
+            !config.torque_time_constant.is_zero(),
+            "torque time constant must be non-zero"
         );
 
         let mut od = ObjectDictionary::pd4_c6018(&config.device_name);
@@ -218,9 +239,9 @@ impl Pd4Drive {
             state: Cia402State::SwitchOnDisabled,
             prev_cw: 0,
             active_mode: 0,
-            position: 0,
-            velocity: 0,
-            torque_actual: 0,
+            position: 0.0,
+            velocity: 0.0,
+            torque_actual: 0.0,
             pp: PpState::default(),
             homing: HomingState::default(),
             torque: TorqueState::default(),
@@ -232,6 +253,7 @@ impl Pd4Drive {
             tpdo_runtime: std::array::from_fn(|_| TpdoRuntime::default()),
             sync_counter: 0,
             last_tick: None,
+            physics_time: Duration::ZERO,
         };
         drive.refresh_dynamic_od();
         drive.push_state_frame(NmtState::Bootup);
@@ -256,14 +278,34 @@ impl Pd4Drive {
 
     pub fn position(&self) -> i32 {
         self.position
+            .round()
+            .clamp(i32::MIN as f64, i32::MAX as f64) as i32
     }
 
     pub fn velocity(&self) -> i32 {
         self.velocity
+            .round()
+            .clamp(i32::MIN as f64, i32::MAX as f64) as i32
     }
 
     pub fn torque_actual(&self) -> i16 {
         self.torque_actual
+            .round()
+            .clamp(i16::MIN as f64, i16::MAX as f64) as i16
+    }
+
+    /// Current simulated physics time (wall time multiplied by the timebase).
+    pub fn physics_time(&self) -> Duration {
+        self.physics_time
+    }
+
+    /// Change the physics timebase at runtime.
+    pub fn set_physics_timebase(&mut self, factor: f64) {
+        assert!(
+            factor.is_finite() && factor > 0.0,
+            "physics timebase must be finite and positive"
+        );
+        self.config.physics_timebase = factor;
     }
 
     pub fn od(&self) -> &ObjectDictionary {
@@ -290,13 +332,14 @@ impl Pd4Drive {
     }
 
     fn tick_internal(&mut self, now: Duration) {
-        let dt = self
+        let wall_dt = self
             .last_tick
             .map(|last| now.saturating_sub(last).as_secs_f64())
             .unwrap_or(0.0);
         self.last_tick = Some(now);
 
-        self.advance_motion(dt, now);
+        let sim_dt = wall_dt * self.config.physics_timebase;
+        self.advance_physics(sim_dt);
         self.refresh_dynamic_od();
         self.process_heartbeat(now);
         self.process_async_tpdos(now);
@@ -413,9 +456,9 @@ impl Pd4Drive {
         self.state = Cia402State::SwitchOnDisabled;
         self.prev_cw = 0;
         self.active_mode = 0;
-        self.position = 0;
-        self.velocity = 0;
-        self.torque_actual = 0;
+        self.position = 0.0;
+        self.velocity = 0.0;
+        self.torque_actual = 0.0;
         self.pp = PpState::default();
         self.homing = HomingState::default();
         self.torque = TorqueState::default();
@@ -441,9 +484,8 @@ impl Pd4Drive {
             self.rpdo_sync_pending = std::array::from_fn(|_| None);
         }
 
-        if new_state == NmtState::PreOperational || new_state == NmtState::Stopped {
-            self.velocity = 0;
-        }
+        // Motion is brought to rest by the physics step rather than snapped to
+        // zero here, so velocity and position remain continuous on NMT stop.
 
         // Notify the bus even when the state did not change: the drivers in
         // this workspace use the NMT monitor frame as an acknowledgement.
@@ -1076,12 +1118,10 @@ impl Pd4Drive {
     }
 
     fn on_mode_change(&mut self) {
-        self.velocity = 0;
-        self.torque_actual = 0;
         self.pp.active = false;
         self.pp.reached = false;
         self.pp.ack = false;
-        self.pp.last_target = self.position;
+        self.pp.last_target = self.position.round() as i32;
         self.homing.active = false;
         self.homing.started_at = None;
         self.homing.at_home = false;
@@ -1169,7 +1209,7 @@ impl Pd4Drive {
                     let bit4 = cw & (1 << 4) != 0;
                     let old_bit4 = old & (1 << 4) != 0;
                     if bit4 && !old_bit4 {
-                        self.start_homing(now);
+                        self.start_homing();
                     } else if !bit4 && self.homing.active {
                         self.homing.active = false;
                         self.homing.started_at = None;
@@ -1189,16 +1229,12 @@ impl Pd4Drive {
 
         if old_state == Cia402State::OperationEnabled && new_state != Cia402State::OperationEnabled
         {
-            self.velocity = 0;
+            // Let the physics step decelerate velocity and relax torque to zero
+            // instead of snapping them, so disabled transitions stay continuous.
             self.pp.active = false;
             self.pp.ack = false;
             self.homing.active = false;
             self.homing.started_at = None;
-            self.torque_actual = 0;
-            self.torque = TorqueState::default();
-        }
-        if new_state == Cia402State::OperationEnabled {
-            // Torque mode immediately tracks its target on the next advance.
         }
         self.refresh_dynamic_od();
     }
@@ -1210,7 +1246,7 @@ impl Pd4Drive {
         let target = if relative {
             let positioning_option = self.od.u16(0x60F2, 0);
             let base = if positioning_option == 1 {
-                self.position
+                self.position.round() as i32
             } else {
                 self.pp.last_target
             };
@@ -1222,10 +1258,9 @@ impl Pd4Drive {
         self.pp.target = target;
         self.pp.last_target = target;
         self.pp.ack = true;
-        if target == self.position {
+        if (target as f64 - self.position).abs() <= 1e-9 {
             self.pp.active = false;
             self.pp.reached = true;
-            self.velocity = 0;
         } else {
             self.pp.active = true;
             self.pp.reached = false;
@@ -1234,148 +1269,293 @@ impl Pd4Drive {
         self.od.set_i32(0x6062, 0, target);
     }
 
-    fn start_homing(&mut self, now: Duration) {
+    fn start_homing(&mut self) {
         self.homing.active = true;
-        self.homing.started_at = Some(now);
+        // Homing duration is measured in simulated physics time, so it follows
+        // the configured timebase.
+        self.homing.started_at = Some(self.physics_time);
         self.homing.at_home = false;
         self.homing.completed = false;
         self.homing.error = false;
-        self.velocity = 0;
     }
 
-    fn advance_motion(&mut self, dt: f64, now: Duration) {
-        if self.state != Cia402State::OperationEnabled {
-            self.velocity = 0;
-            if self.state != Cia402State::OperationEnabled {
-                self.torque_actual = 0;
-                self.torque.reached = false;
-            }
+    fn advance_physics(&mut self, dt: f64) {
+        if !(dt > 0.0) {
             return;
         }
+        // Substep so integration stays stable even for coarse test ticks or a
+        // high physics timebase.
+        const MAX_SUBSTEP_SECS: f64 = 0.001;
+        const MAX_SUBSTEPS: usize = 10_000;
+        let steps = ((dt / MAX_SUBSTEP_SECS).ceil() as usize).clamp(1, MAX_SUBSTEPS);
+        let h = dt / steps as f64;
+        for _ in 0..steps {
+            self.physics_time = self.physics_time.saturating_add(Duration::from_secs_f64(h));
+            self.physics_step(h);
+        }
+    }
 
-        let halt = self.od.u16(0x6040, 0) & (1 << 8) != 0;
+    fn physics_step(&mut self, h: f64) {
+        let enabled =
+            self.state == Cia402State::OperationEnabled && self.nmt_state == NmtState::Operational;
+        let cw = self.od.u16(0x6040, 0);
+        let halt = cw & (1 << 8) != 0;
+
+        self.step_torque(enabled, halt, h);
+
+        let scale = self.velocity_scale();
+        let accel = self.profile_accel();
+        let decel = self.profile_decel();
+
         match self.active_mode {
-            1 => {
-                self.update_torque_for_mode(0);
-                if self.pp.active {
-                    if halt {
-                        self.velocity = 0;
-                    } else {
-                        let speed_units = self.od.u32(0x6081, 0) as f64;
-                        let counts_per_s =
-                            speed_units.max(1.0) * self.config.velocity_scale.max(1) as f64;
-                        let remaining = self.pp.target as f64 - self.position as f64;
-                        let step = counts_per_s * dt.max(0.0);
-                        if remaining.abs() <= step || step == 0.0 && remaining.abs() <= f64::EPSILON
-                        {
-                            self.position = self.pp.target;
-                            self.velocity = 0;
-                            self.pp.active = false;
-                            self.pp.reached = true;
-                        } else {
-                            let direction = remaining.signum();
-                            self.position = (self.position as f64 + direction * step)
-                                .round()
-                                .clamp(i32::MIN as f64, i32::MAX as f64)
-                                as i32;
-                            self.velocity = (direction * counts_per_s)
-                                .round()
-                                .clamp(i32::MIN as f64, i32::MAX as f64)
-                                as i32;
-                            self.pp.reached = false;
-                        }
-                    }
-                } else {
-                    self.velocity = 0;
-                }
-            }
-            2 | 3 => {
-                self.update_torque_for_mode(0);
-                let desired = if halt {
-                    0.0
-                } else {
-                    self.pv_target as f64 * self.config.velocity_scale as f64
-                };
-                self.velocity = desired.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32;
-                let delta = (self.velocity as f64 * dt.max(0.0)).round() as i64;
-                self.position =
-                    (self.position as i64 + delta).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
-                self.pv_reached = (self.velocity as f64 - desired).abs() <= 1.0;
-            }
+            1 => self.step_profile_position(enabled, halt, accel, decel, h),
+            2 | 3 => self.step_profile_velocity(enabled, halt, accel, decel, h),
             4 => {
-                self.update_torque_for_mode(1);
-                self.velocity = 0;
+                // Profile torque mode does not drive the position in this
+                // simplified model, but any residual velocity is ramped out.
+                self.approach_velocity(0.0, decel, decel, h);
+                self.integrate_position(h);
+                self.pv_reached = false;
             }
-            6 => {
-                self.update_torque_for_mode(0);
-                if self.homing.active {
-                    self.velocity = 0;
-                    if let Some(started) = self.homing.started_at
-                        && now.saturating_sub(started) >= self.config.homing_duration
-                    {
-                        self.homing.active = false;
-                        self.homing.started_at = None;
-                        self.homing.at_home = true;
-                        self.homing.completed = true;
-                        self.homing.error = false;
-                        let offset = self.od.i32(0x607C, 0);
-                        self.position = offset;
-                        self.velocity = 0;
-                    }
-                } else {
-                    self.velocity = 0;
-                }
-            }
+            6 => self.step_homing(enabled, halt, accel, decel, h),
             8 => {
-                self.update_torque_for_mode(0);
-                self.position = self.od.i32(0x607A, 0);
-                self.velocity = 0;
+                let target = self.od.i32(0x607A, 0) as f64;
+                let max_speed = self.max_profile_velocity();
+                if enabled && !halt {
+                    self.step_profile_toward(target, max_speed, accel, decel, h);
+                } else {
+                    self.approach_velocity(0.0, accel, decel, h);
+                    self.integrate_position(h);
+                }
+                self.pv_reached = (self.position - target).abs() <= 1.0;
             }
             9 => {
-                self.update_torque_for_mode(0);
-                let desired = if halt {
-                    0.0
+                let desired = if enabled && !halt {
+                    self.pv_target as f64 * scale
                 } else {
-                    self.pv_target as f64 * self.config.velocity_scale as f64
+                    0.0
                 };
-                self.velocity = desired.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32;
-                let delta = (self.velocity as f64 * dt.max(0.0)).round() as i64;
-                self.position =
-                    (self.position as i64 + delta).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
-                self.pv_reached = true;
+                self.approach_velocity(desired, accel, decel, h);
+                self.integrate_position(h);
+                let tolerance = (desired.abs() * 0.01).max(1.0);
+                self.pv_reached = (self.velocity - desired).abs() <= tolerance;
             }
             10 => {
-                self.update_torque_for_mode(1);
-                self.velocity = 0;
+                self.approach_velocity(0.0, decel, decel, h);
+                self.integrate_position(h);
+                self.pv_reached = false;
             }
             _ => {
-                self.velocity = 0;
-                self.torque_actual = 0;
-                self.torque = TorqueState::default();
+                self.approach_velocity(0.0, accel, decel, h);
+                self.integrate_position(h);
                 self.pv_reached = false;
             }
         }
     }
 
-    fn update_torque_for_mode(&mut self, active_mode: u8) {
-        if active_mode == 0 {
-            self.torque_actual = 0;
-            self.torque.reached = false;
-            self.torque.limit_exceeded = false;
+    fn velocity_scale(&self) -> f64 {
+        self.config.velocity_scale.max(1) as f64
+    }
+
+    fn profile_accel(&self) -> f64 {
+        self.od.u32(0x6083, 0).max(1) as f64 * self.velocity_scale()
+    }
+
+    fn profile_decel(&self) -> f64 {
+        self.od.u32(0x6084, 0).max(1) as f64 * self.velocity_scale()
+    }
+
+    fn max_profile_velocity(&self) -> f64 {
+        let max_velocity = self.od.u32(0x607F, 0);
+        let profile_velocity = self.od.u32(0x6081, 0);
+        let units = if max_velocity > 0 {
+            max_velocity
+        } else if profile_velocity > 0 {
+            profile_velocity
+        } else {
+            // Fall back to the PD4 default profile velocity if the object was
+            // zeroed by a sparse RPDO write.
+            500
+        };
+        units as f64 * self.velocity_scale()
+    }
+
+    fn homing_speed(&self) -> f64 {
+        self.od.u32(0x6099, 1).max(1) as f64 * self.velocity_scale()
+    }
+
+    fn approach_velocity(&mut self, desired: f64, accel: f64, decel: f64, h: f64) {
+        let slowing = self.velocity != 0.0
+            && (desired == 0.0
+                || desired.signum() != self.velocity.signum()
+                || desired.abs() < self.velocity.abs());
+        let rate = if slowing { decel } else { accel }.max(1.0);
+        let max_delta = rate * h;
+        let delta = desired - self.velocity;
+        if delta.abs() <= max_delta {
+            self.velocity = desired;
+        } else {
+            self.velocity += delta.signum() * max_delta;
+        }
+        self.clamp_physics_state();
+    }
+
+    fn integrate_position(&mut self, h: f64) {
+        self.position += self.velocity * h;
+        self.clamp_physics_state();
+    }
+
+    fn clamp_physics_state(&mut self) {
+        let pos_min = i32::MIN as f64;
+        let pos_max = i32::MAX as f64;
+        let vel_min = i32::MIN as f64;
+        let vel_max = i32::MAX as f64;
+        self.position = self.position.clamp(pos_min, pos_max);
+        self.velocity = self.velocity.clamp(vel_min, vel_max);
+        let tau_min = i16::MIN as f64;
+        let tau_max = i16::MAX as f64;
+        self.torque_actual = self.torque_actual.clamp(tau_min, tau_max);
+    }
+
+    /// Move continuously toward `target` with a trapezoidal-like velocity
+    /// profile. Returns true once the target has been reached and velocity is
+    /// (near) zero.
+    fn step_profile_toward(
+        &mut self,
+        target: f64,
+        max_speed: f64,
+        accel: f64,
+        decel: f64,
+        h: f64,
+    ) -> bool {
+        let remaining = target - self.position;
+        if remaining.abs() <= 0.05 && self.velocity.abs() <= 1.0 {
+            self.position = target;
+            self.velocity = 0.0;
+            return true;
+        }
+
+        let stop_speed = (2.0 * decel.max(1.0) * remaining.abs()).sqrt();
+        let desired_speed = max_speed.max(1.0).min(stop_speed) * remaining.signum();
+        self.approach_velocity(desired_speed, accel, decel, h);
+
+        let previous = self.position;
+        let next = previous + self.velocity * h;
+        let crossed = (target - previous) * (target - next) <= 0.0 && previous != target;
+        if crossed {
+            self.position = target;
+            self.velocity = 0.0;
+            return true;
+        }
+        self.position = next;
+        self.clamp_physics_state();
+        if (target - self.position).abs() <= 0.05 && self.velocity.abs() <= 1.0 {
+            self.position = target;
+            self.velocity = 0.0;
+            return true;
+        }
+        false
+    }
+
+    fn step_profile_position(&mut self, enabled: bool, halt: bool, accel: f64, decel: f64, h: f64) {
+        if !enabled || !self.pp.active {
+            self.approach_velocity(0.0, accel, decel, h);
+            self.integrate_position(h);
+            return;
+        }
+        if halt {
+            self.approach_velocity(0.0, accel, decel, h);
+            self.integrate_position(h);
             return;
         }
 
-        let cw = self.od.u16(0x6040, 0);
-        let halt = cw & (1 << 8) != 0;
-        let target = self.od.i16(0x6071, 0);
-        let max_torque = self.od.u16(0x6072, 0) as i32;
-        let max_current = self.od.u16(0x6073, 0) as i32;
-        let limit = max_torque.min(max_current).max(0);
-        let requested = target as i32;
-        self.torque.limit_exceeded = requested.unsigned_abs() > limit as u32;
-        let limited = requested.clamp(-limit, limit);
-        self.torque_actual = if halt { 0 } else { limited as i16 };
-        self.torque.reached = !halt && !self.torque.limit_exceeded;
+        let speed = self.od.u32(0x6081, 0).max(1) as f64 * self.velocity_scale();
+        let target = self.pp.target as f64;
+        if self.step_profile_toward(target, speed, accel, decel, h) {
+            self.pp.active = false;
+            self.pp.reached = true;
+        } else {
+            self.pp.reached = false;
+        }
+    }
+
+    fn step_profile_velocity(&mut self, enabled: bool, halt: bool, accel: f64, decel: f64, h: f64) {
+        let desired = if enabled && !halt {
+            self.pv_target as f64 * self.velocity_scale()
+        } else {
+            0.0
+        };
+        self.approach_velocity(desired, accel, decel, h);
+        self.integrate_position(h);
+        let tolerance = (desired.abs() * 0.01).max(1.0);
+        self.pv_reached = (self.velocity - desired).abs() <= tolerance;
+    }
+
+    fn step_homing(&mut self, enabled: bool, halt: bool, accel: f64, decel: f64, h: f64) {
+        if !enabled || !self.homing.active {
+            self.approach_velocity(0.0, accel, decel, h);
+            self.integrate_position(h);
+            return;
+        }
+
+        let offset = self.od.i32(0x607C, 0) as f64;
+        let speed = self.homing_speed();
+        let homing_accel = self.od.u32(0x609A, 0).max(1) as f64 * self.velocity_scale();
+        let arrived = if halt {
+            self.approach_velocity(0.0, homing_accel, decel, h);
+            self.integrate_position(h);
+            false
+        } else {
+            self.step_profile_toward(offset, speed, homing_accel, homing_accel, h)
+        };
+
+        let duration_elapsed = self.homing.started_at.is_some_and(|started| {
+            self.physics_time.saturating_sub(started) >= self.config.homing_duration
+        });
+        if arrived && duration_elapsed {
+            self.homing.active = false;
+            self.homing.started_at = None;
+            self.homing.at_home = true;
+            self.homing.completed = true;
+            self.homing.error = false;
+            self.position = offset;
+            self.velocity = 0.0;
+        }
+    }
+
+    fn step_torque(&mut self, enabled: bool, halt: bool, h: f64) {
+        let in_torque_mode = matches!(self.active_mode, 4 | 10);
+        let (demand, limit_exceeded) = if enabled && in_torque_mode {
+            let target = self.od.i16(0x6071, 0) as i32;
+            let max_torque = self.od.u16(0x6072, 0) as i32;
+            let max_current = self.od.u16(0x6073, 0) as i32;
+            let limit = max_torque.min(max_current).max(0);
+            let exceeded = target.unsigned_abs() > limit as u32;
+            let limited = if halt {
+                0.0
+            } else {
+                target.clamp(-limit, limit) as f64
+            };
+            (limited, exceeded)
+        } else {
+            (0.0, false)
+        };
+
+        self.torque.limit_exceeded = limit_exceeded;
+        let tau = self.config.torque_time_constant.as_secs_f64().max(1e-6);
+        let alpha = 1.0 - (-h / tau).exp();
+        self.torque_actual += (demand - self.torque_actual) * alpha;
+        if (demand - self.torque_actual).abs() <= 0.01 {
+            self.torque_actual = demand;
+        }
+        self.clamp_physics_state();
+
+        if in_torque_mode {
+            self.torque.reached =
+                enabled && !halt && !limit_exceeded && (self.torque_actual - demand).abs() <= 0.51;
+        } else {
+            self.torque.reached = false;
+        }
     }
 
     fn compute_statusword(&self) -> u16 {
@@ -1395,7 +1575,7 @@ impl Pd4Drive {
                     if self.pv_reached {
                         sw |= 1 << 10;
                     }
-                    if self.velocity == 0 {
+                    if self.velocity() == 0 {
                         sw |= 1 << 12;
                     }
                 }
@@ -1421,8 +1601,23 @@ impl Pd4Drive {
                         sw |= 1 << 13;
                     }
                 }
-                8..=10 => {
-                    sw |= 1 << 10; // target reached
+                8 => {
+                    let target = self.od.i32(0x607A, 0) as f64;
+                    if (self.position - target).abs() <= 1.0 {
+                        sw |= 1 << 10; // target reached
+                    }
+                    sw |= 1 << 12; // following target
+                }
+                9 => {
+                    if self.pv_reached {
+                        sw |= 1 << 10; // target reached
+                        sw |= 1 << 12; // following target
+                    }
+                }
+                10 => {
+                    if self.torque.reached {
+                        sw |= 1 << 10; // target reached
+                    }
                     sw |= 1 << 12; // following target
                 }
                 _ => {}
@@ -1433,19 +1628,22 @@ impl Pd4Drive {
 
     fn refresh_dynamic_od(&mut self) {
         let sw = self.compute_statusword();
+        let position = self.position();
+        let velocity = self.velocity();
+        let torque = self.torque_actual();
         self.od.set_u16(0x6041, 0, sw);
-        self.od.set_i32(0x6064, 0, self.position);
-        self.od.set_i32(0x6063, 0, self.position);
+        self.od.set_i32(0x6064, 0, position);
+        self.od.set_i32(0x6063, 0, position);
         if self.active_mode != 1 || !self.pp.active {
-            self.od.set_i32(0x6062, 0, self.position);
+            self.od.set_i32(0x6062, 0, position);
         }
-        self.od.set_i32(0x606C, 0, self.velocity);
-        self.od.set_i32(0x606B, 0, self.velocity);
-        let vl = self.velocity.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        self.od.set_i32(0x606C, 0, velocity);
+        self.od.set_i32(0x606B, 0, velocity);
+        let vl = velocity.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
         self.od.set_i16(0x6043, 0, vl);
         self.od.set_i16(0x6044, 0, vl);
-        self.od.set_i16(0x6077, 0, self.torque_actual);
-        self.od.set_i16(0x6074, 0, self.torque_actual);
+        self.od.set_i16(0x6077, 0, torque);
+        self.od.set_i16(0x6074, 0, torque);
         self.od.set_i8(0x6061, 0, self.active_mode);
     }
 

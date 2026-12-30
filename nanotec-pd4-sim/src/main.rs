@@ -17,6 +17,8 @@ OPTIONS:
         --device-name <NAME>    Device name in 0x1008 (default: PD4-C6018L4204-E-08)
         --homing-ms <MS>        Simulated homing duration (default: 25)
         --velocity-scale <N>    Encoder counts/s per velocity unit (default: 60)
+        --timebase <FACTOR>     Physics simulated seconds per wall second
+                                (default: 1.0; >1 faster, <1 slower)
         --no-state-notifications
                                 Do not send 0x700+node after NMT transitions
         --trace                 Log received/transmitted CAN frames (implies RUST_LOG=debug)
@@ -42,6 +44,7 @@ struct Args {
     device_name: String,
     homing_ms: u64,
     velocity_scale: i32,
+    timebase: f64,
     state_notifications: bool,
     trace: bool,
 }
@@ -54,6 +57,7 @@ impl Default for Args {
             device_name: nanotec_pd4_sim::DEVICE_NAME_DEFAULT.to_owned(),
             homing_ms: 25,
             velocity_scale: 60,
+            timebase: 1.0,
             state_notifications: true,
             trace: false,
         }
@@ -112,6 +116,15 @@ fn parse_args() -> Result<Option<Args>> {
                     bail!("--velocity-scale must be positive");
                 }
             }
+            "--timebase" | "--physics-timebase" => {
+                let raw = value("--timebase")?;
+                args.timebase = raw
+                    .parse()
+                    .with_context(|| format!("invalid physics timebase '{raw}'"))?;
+                if !args.timebase.is_finite() || args.timebase <= 0.0 {
+                    bail!("--timebase must be finite and positive");
+                }
+            }
             "--no-state-notifications" => args.state_notifications = false,
             "--trace" => args.trace = true,
             other => bail!("unknown argument '{other}'. Use --help for usage."),
@@ -167,16 +180,18 @@ fn run(args: Args) -> Result<()> {
         device_name: args.device_name.clone(),
         homing_duration: Duration::from_millis(args.homing_ms),
         velocity_scale: args.velocity_scale,
+        physics_timebase: args.timebase,
         nmt_state_notifications: args.state_notifications,
         ..Pd4Config::default()
     };
 
     let mut drive = Pd4Drive::new(config);
     info!(
-        "simulating Nanotec {} on {} at node {} (CANopen/CiA 402)",
+        "simulating Nanotec {} on {} at node {} (CANopen/CiA 402, physics timebase {}x)",
         args.device_name,
         transport.interface(),
-        args.node_id
+        args.node_id,
+        args.timebase
     );
 
     let start = Instant::now();

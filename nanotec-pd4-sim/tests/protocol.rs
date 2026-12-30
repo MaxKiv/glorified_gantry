@@ -37,6 +37,15 @@ impl Harness {
         self.send(CanMessage::data(id, data))
     }
 
+    /// Process a frame at the current timestamp without advancing wall time.
+    fn send_now(&mut self, msg: CanMessage) -> Vec<CanMessage> {
+        self.drive.process_frame(&msg, self.now)
+    }
+
+    fn send_raw_now(&mut self, id: u16, data: &[u8]) -> Vec<CanMessage> {
+        self.send_now(CanMessage::data(id, data))
+    }
+
     fn filter(frames: &[CanMessage], id: u16) -> Vec<CanMessage> {
         frames.iter().filter(|f| f.id == id).copied().collect()
     }
@@ -456,37 +465,64 @@ fn homing_torque_and_cyclic_synchronous_position() {
     assert_eq!(sw & (1 << 13), 0, "no homing error");
     assert_eq!(h.drive.position(), 0);
 
-    // Switch to Profile Torque (4), target 69.
+    // Switch to Profile Torque (4), target 69. Torque ramps instead of
+    // jumping to the target in one step.
     let _ = h.send_raw(rpdo1, &[0x0F, 0x00, 4]);
     h.sdo_download(0x6071, 0, &69i16.to_le_bytes()).unwrap();
     let _ = h.tick(1);
+    let ramping = h.drive.torque_actual();
+    assert!(
+        ramping > 0 && ramping < 69,
+        "torque should ramp, got {ramping}"
+    );
+    assert_eq!(h.drive.statusword() & (1 << 10), 0, "not reached yet");
+    let _ = h.tick(50);
     let sw = h.drive.statusword();
     assert_ne!(sw & (1 << 10), 0, "torque reached");
     assert_eq!(sw & (1 << 11), 0, "no torque limit");
     assert_eq!(sw & (1 << 8), 0, "not braked");
     assert_eq!(h.drive.torque_actual(), 69);
 
-    // Negative target.
+    // Negative target also ramps continuously.
     h.sdo_download(0x6071, 0, &(-69i16).to_le_bytes()).unwrap();
     let _ = h.tick(1);
+    let transitioning = h.drive.torque_actual();
+    assert!(
+        transitioning < ramping && transitioning > -69,
+        "torque should ramp toward negative target, got {transitioning}"
+    );
+    let _ = h.tick(50);
     assert_eq!(h.drive.torque_actual(), -69);
     assert_ne!(h.drive.statusword() & (1 << 10), 0);
 
-    // Limit exceeded reports bit 11 and clamps actual torque to max torque.
+    // Limit exceeded reports bit 11 and clamps actual torque to max torque
+    // after the ramp settles.
     h.sdo_download(0x6072, 0, &200u16.to_le_bytes()).unwrap();
     h.sdo_download(0x6071, 0, &300i16.to_le_bytes()).unwrap();
     let _ = h.tick(1);
     assert_ne!(h.drive.statusword() & (1 << 11), 0);
+    assert!(h.drive.torque_actual() < 200);
+    let _ = h.tick(100);
     assert_eq!(h.drive.torque_actual(), 200);
 
-    // Cyclic Synchronous Position (8) follows target position from RPDO2.
+    // Cyclic Synchronous Position (8) follows target position from RPDO2
+    // through accelerating velocity instead of snapping to the target.
     let _ = h.send_raw(rpdo1, &[0x0F, 0x00, 8]);
     let rpdo2 = 0x300 + h.node as u16;
     let mut p = [0u8; 8];
     p[..4].copy_from_slice(&1234i32.to_le_bytes());
+    p[4..].copy_from_slice(&500u32.to_le_bytes());
     let _ = h.send_raw(rpdo2, &p);
-    let _ = h.tick(1);
+    let _ = h.tick(10);
+    assert!(
+        h.drive.position() > 0 && h.drive.position() < 1234,
+        "position should move continuously, got {}",
+        h.drive.position()
+    );
+    assert_eq!(h.drive.statusword() & (1 << 10), 0, "not reached yet");
+    let _ = h.tick(500);
     assert_eq!(h.drive.position(), 1234);
+    assert_eq!(h.drive.velocity(), 0);
     let sw = h.drive.statusword();
     assert_ne!(sw & (1 << 10), 0);
     assert_ne!(sw & (1 << 12), 0);
@@ -525,4 +561,171 @@ fn async_tpdo_inhibit_event_timer_and_nmt_reset() {
     assert_eq!(h.sdo_upload(0x1800, 2).unwrap(), [0xFF]);
     // Default TPDO1 mapping comes back.
     assert_eq!(h.sdo_upload_u32(0x1A00, 1), 0x6041_0010);
+}
+
+fn enable_mode(h: &mut Harness, mode: u8) {
+    let rpdo1 = 0x200 + h.node as u16;
+    h.start_operational();
+    for cw in [0x06u16, 0x07, 0x0F] {
+        let _ = h.send_raw(rpdo1, &[cw as u8, (cw >> 8) as u8, mode]);
+    }
+    assert_eq!(
+        h.drive.cia402_state(),
+        nanotec_pd4_sim::Cia402State::OperationEnabled
+    );
+}
+
+#[test]
+fn physics_torque_velocity_and_position_are_continuous() {
+    let mut h = Harness::new(Pd4Config::default());
+    let rpdo1 = 0x200 + h.node as u16;
+    let rpdo2 = 0x300 + h.node as u16;
+    let rpdo3 = 0x400 + h.node as u16;
+    enable_mode(&mut h, 2); // Profile Velocity
+
+    // Velocity ramps from zero instead of jumping.
+    let _ = h.send_raw(rpdo3, &20i16.to_le_bytes());
+    let _ = h.tick(10);
+    let vel_early = h.drive.velocity();
+    assert!(
+        vel_early > 0 && vel_early < 20 * 60,
+        "velocity should ramp, got {vel_early}"
+    );
+    assert_eq!(h.drive.statusword() & (1 << 10), 0, "not at speed yet");
+    let pos_early = h.drive.position();
+    assert!(pos_early > 0, "position should integrate velocity");
+    let _ = h.tick(10);
+    let pos_later = h.drive.position();
+    assert!(
+        pos_later > pos_early,
+        "position should keep changing while moving"
+    );
+    let _ = h.tick(100);
+    assert_eq!(h.drive.velocity(), 20 * 60);
+    assert_ne!(h.drive.statusword() & (1 << 10), 0, "velocity reached");
+
+    // Stopping also ramps velocity down and continues integrating position.
+    let _ = h.send_raw(rpdo3, &0i16.to_le_bytes());
+    let _ = h.tick(1);
+    let vel_stopping = h.drive.velocity();
+    assert!(
+        vel_stopping > 0 && vel_stopping < 20 * 60,
+        "velocity should decelerate, got {vel_stopping}"
+    );
+    let pos_before_stop = h.drive.position();
+    let _ = h.tick(10);
+    assert!(
+        h.drive.position() > pos_before_stop,
+        "position should continue during deceleration"
+    );
+    let _ = h.tick(100);
+    assert_eq!(h.drive.velocity(), 0);
+
+    // Profile Position accelerates, moves through intermediate positions and
+    // only reports target reached after arriving.
+    let _ = h.send_raw(rpdo1, &[0x0Fu8, 0x00, 1]);
+    let start_pos = h.drive.position();
+    let target = start_pos + 100;
+    let mut p = [0u8; 8];
+    p[..4].copy_from_slice(&target.to_le_bytes());
+    p[4..].copy_from_slice(&10u32.to_le_bytes());
+    let _ = h.send_raw(rpdo2, &p);
+    let _ = h.send_raw(rpdo1, &[0x1Fu8, 0x00, 1]);
+    let _ = h.tick(10);
+    let pos_a = h.drive.position();
+    assert!(
+        pos_a > start_pos && pos_a < target,
+        "position should be between start and target, got {pos_a} (start {start_pos}, target {target})"
+    );
+    assert_eq!(h.drive.statusword() & (1 << 10), 0, "not reached yet");
+    let _ = h.tick(20);
+    let pos_b = h.drive.position();
+    assert!(
+        pos_b > pos_a && pos_b < target,
+        "position should advance continuously: {pos_a} -> {pos_b}"
+    );
+    let _ = h.tick(300);
+    assert_eq!(h.drive.position(), target);
+    assert_eq!(h.drive.velocity(), 0);
+    assert_ne!(h.drive.statusword() & (1 << 10), 0);
+}
+
+fn moving_profile_position_drive(timebase: f64) -> Harness {
+    let mut h = Harness::new(Pd4Config {
+        physics_timebase: timebase,
+        ..Pd4Config::default()
+    });
+    let rpdo1 = 0x200 + h.node as u16;
+    let rpdo2 = 0x300 + h.node as u16;
+    // Configure at simulation time zero so setup frames do not advance physics.
+    let _ = h.send_raw_now(0x000, &[0x01, h.node]);
+    for cw in [0x06u16, 0x07, 0x0F] {
+        let _ = h.send_raw_now(rpdo1, &[cw as u8, (cw >> 8) as u8, 1]);
+    }
+    let mut p = [0u8; 8];
+    p[..4].copy_from_slice(&1000i32.to_le_bytes());
+    p[4..].copy_from_slice(&10u32.to_le_bytes());
+    let _ = h.send_raw_now(rpdo2, &p);
+    let _ = h.send_raw_now(rpdo1, &[0x1Fu8, 0x00, 1]);
+    let _ = h.send_raw_now(rpdo1, &[0x0Fu8, 0x00, 1]);
+    assert_eq!(
+        h.drive.cia402_state(),
+        nanotec_pd4_sim::Cia402State::OperationEnabled
+    );
+    h
+}
+
+#[test]
+fn physics_timebase_scales_simulated_motion_and_homing() {
+    // 100 ms wall time at 1.0x equals 50 ms wall time at 2.0x and 200 ms at 0.5x.
+    let mut normal = moving_profile_position_drive(1.0);
+    let mut fast = moving_profile_position_drive(2.0);
+    let mut slow = moving_profile_position_drive(0.5);
+    let _ = normal.tick(100);
+    let _ = fast.tick(50);
+    let _ = slow.tick(200);
+
+    assert!(normal.drive.position() > 0);
+    assert_eq!(fast.drive.position(), normal.drive.position());
+    assert_eq!(fast.drive.velocity(), normal.drive.velocity());
+    assert_eq!(slow.drive.position(), normal.drive.position());
+    assert_eq!(slow.drive.velocity(), normal.drive.velocity());
+    assert_eq!(fast.drive.physics_time(), normal.drive.physics_time());
+    assert_eq!(slow.drive.physics_time(), normal.drive.physics_time());
+
+    // At half the wall time the fast drive has not moved as far yet.
+    let mut fast_short = moving_profile_position_drive(2.0);
+    let _ = fast_short.tick(10);
+    let mut normal_short = moving_profile_position_drive(1.0);
+    let _ = normal_short.tick(10);
+    assert!(
+        fast_short.drive.position() > normal_short.drive.position(),
+        "faster timebase should progress further in the same wall time"
+    );
+
+    // Homing duration is also measured in simulated physics time.
+    fn homing_drive(timebase: f64) -> Harness {
+        let mut h = Harness::new(Pd4Config {
+            physics_timebase: timebase,
+            ..Pd4Config::default()
+        });
+        let rpdo1 = 0x200 + h.node as u16;
+        let _ = h.send_raw_now(0x000, &[0x01, h.node]);
+        for cw in [0x06u16, 0x07, 0x0F] {
+            let _ = h.send_raw_now(rpdo1, &[cw as u8, (cw >> 8) as u8, 6]);
+        }
+        let _ = h.send_raw_now(rpdo1, &[0x1Fu8, 0x00, 6]);
+        h
+    }
+    let mut homing_normal = homing_drive(1.0);
+    let mut homing_fast = homing_drive(2.0);
+    let _ = homing_normal.tick(10);
+    let _ = homing_fast.tick(5);
+    // Both have 10 ms of simulated homing: below the configured 25 ms.
+    assert_eq!(homing_normal.drive.statusword() & (1 << 12), 0);
+    assert_eq!(homing_fast.drive.statusword() & (1 << 12), 0);
+    let _ = homing_normal.tick(20);
+    let _ = homing_fast.tick(10);
+    assert_ne!(homing_normal.drive.statusword() & (1 << 12), 0);
+    assert_ne!(homing_fast.drive.statusword() & (1 << 12), 0);
 }

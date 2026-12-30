@@ -35,6 +35,15 @@ repository (or any CANopen master/tool) can talk to it on a virtual CAN bus.
   - Profile Torque (`6071` / `6072` / `6073`, limit exceeded)
   - Homing (`6098`, simulated completion, status bits 10/12/13)
   - Cyclic Synchronous Position / Velocity / Torque (8/9/10)
+- **Continuous KISS physics**: torque follows its target with a first-order
+  lag, velocity ramps using the profile acceleration/deceleration objects
+  (`6083`/`6084`, scaled by `--velocity-scale`), and position integrates
+  velocity. Torque, velocity and position therefore never jump
+  instantaneously, including on mode changes, homing and disable transitions.
+- **Adjustable physics timebase**: `--timebase <FACTOR>` (or
+  `Pd4Config::physics_timebase` / `Pd4Drive::set_physics_timebase`) scales
+  simulated physics time relative to wall time. Use `> 1` to run tests faster
+  and `(0, 1)` to slow motion down for visualisation.
 - **PD4 object dictionary subset**: identity/device name, CiA 402 drive
   parameters, homing/limit-switch/IO parameters, heartbeat, and diagnostic
   objects used by the repository (`0x1000` = `0x00040192`, product code
@@ -67,6 +76,8 @@ TX 581 [8] 43 00 10 00 92 01 04 00
     --device-name <NAME>    Device name in 0x1008 (default: PD4-C6018L4204-E-08)
     --homing-ms <MS>        Simulated homing duration (default: 25)
     --velocity-scale <N>    Encoder counts/s per velocity unit (default: 60)
+    --timebase <FACTOR>     Physics simulated seconds per wall second
+                            (default: 1.0; >1 faster, <1 slower)
     --no-state-notifications
                             Do not send 0x700+node after NMT transitions
     --trace                 Log RX/TX frames
@@ -79,6 +90,36 @@ Because some masters in this workspace wait for an NMT monitor frame as an
 acknowledgement of a state-change command, it also sends a `0x700+node` state
 frame after each NMT transition by default. Use `--no-state-notifications` to
 match a strictly heartbeat/boot-up-only device.
+
+### Physics and timebase
+
+The KISS motion model is continuous:
+
+- Torque approaches the requested torque with a first-order time constant
+  (default 5 ms simulated time), so torque never snaps to its target.
+- Velocity accelerates/decelerates continuously. The acceleration limits come
+  from object `0x6083` / `0x6084` (in velocity units per second, converted to
+  encoder counts/s² with `--velocity-scale`); profile position and homing use
+  a trapezoidal speed profile and stop at the target instead of jumping.
+- Position is integrated from velocity, so it changes smoothly in every motion
+  mode, including cyclic synchronous position and homing.
+- Mode changes, NMT stop/pre-operational and CiA 402 disable transitions ramp
+  velocity and torque to zero rather than resetting them in one step.
+
+`--timebase` scales the physics clock (motion integration and homing duration)
+without changing CANopen protocol timers such as heartbeats, SYNC, PDO event
+timers or inhibit times:
+
+```bash
+# Run physics 4x faster so motion-based tests finish sooner
+cargo run -p nanotec-pd4-sim -- --interface vcan0 --node-id 1 --timebase 4
+
+# Slow physics to 0.25x for debugging or future visualisation
+cargo run -p nanotec-pd4-sim -- --interface vcan0 --node-id 1 --timebase 0.25
+```
+
+The same setting is available from the library via `Pd4Config::physics_timebase`
+and can be changed at runtime with `Pd4Drive::set_physics_timebase`.
 
 ### Running integration tests against the simulator
 
@@ -151,12 +192,15 @@ Workspace integration tests can be pointed at either `can0` or `vcan0` with
 The protocol test-suite runs entirely in memory and covers NMT/heartbeat/node
 guarding, SDO expedited/segmented transfers and abort codes, PDO mapping
 validation and remapping, RPDO/TPDO exchange, CiA 402 transitions, profile
-position handshake/motion, homing, torque limits, CYCLIC modes and NMT resets.
+position handshake/motion, homing, torque limits, CYCLIC modes, continuous
+physics/torque/velocity/position ramps, physics timebase scaling and NMT resets.
 
 ## Limitations
 
-- The motion model is intentionally kinematic/simple (no closed-loop current
-  or encoder simulation and no following-error dynamics).
+- The motion model is a deliberately simple KISS physics model: a first-order
+  torque response, acceleration-limited trapezoidal velocity and integrated
+  position. It does not simulate closed-loop current control, encoder
+  quantisation or following-error dynamics.
 - Homing completes after `--homing-ms` without requiring physical limit/index
   switch edges; `0x60FD` digital inputs stay at `0`.
 - LSS, block SDO transfers, and automatic EMCY generation for internal faults
