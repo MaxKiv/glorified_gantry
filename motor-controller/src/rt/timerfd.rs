@@ -81,22 +81,58 @@ impl TimerFd {
         Ok(())
     }
 
+    fn period_timespec(&self) -> libc::timespec {
+        libc::timespec {
+            tv_sec: self.period.as_secs() as libc::time_t,
+            tv_nsec: self.period.subsec_nanos() as libc::c_long,
+        }
+    }
+
+    fn absolute_deadline(&self) -> libc::timespec {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        let result = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+        if result != 0 {
+            // Fall back to a relative-looking deadline if clock_gettime fails;
+            // timerfd_settime will still report an error if it is unusable.
+            return self.period_timespec();
+        }
+
+        let period = self.period_timespec();
+        let mut tv_sec = now.tv_sec + period.tv_sec;
+        let mut tv_nsec = now.tv_nsec + period.tv_nsec;
+        if tv_nsec >= 1_000_000_000 {
+            tv_sec += 1;
+            tv_nsec -= 1_000_000_000;
+        }
+        libc::timespec { tv_sec, tv_nsec }
+    }
+
     /// start timer
     pub fn arm(&mut self) -> io::Result<()> {
-        self.timerspec.it_interval.tv_nsec = self.period_ns;
-        self.timerspec.it_value.tv_nsec = self.period_ns;
+        self.timerspec.it_interval = self.period_timespec();
+        self.timerspec.it_value = match self.timer_type {
+            TimerType::Absolute => self.absolute_deadline(),
+            TimerType::Relative => self.period_timespec(),
+        };
         self.timerfd_settime()
     }
 
     /// start oneshot timer
     pub fn arm_once(&mut self) -> io::Result<()> {
-        self.timerspec.it_value.tv_nsec = self.period_ns;
+        self.timerspec.it_value = match self.timer_type {
+            TimerType::Absolute => self.absolute_deadline(),
+            TimerType::Relative => self.period_timespec(),
+        };
         self.timerfd_settime()
     }
 
     /// Stop timer
     pub fn disarm(&mut self) -> io::Result<()> {
-        self.timerspec.it_value.tv_nsec = self.period_ns;
+        self.timerspec.it_value.tv_sec = 0;
+        self.timerspec.it_value.tv_nsec = 0;
         self.timerfd_settime()
     }
 

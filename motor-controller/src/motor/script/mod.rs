@@ -42,8 +42,14 @@ impl ScriptStep {
     }
 
     pub fn timeout(&self) -> Duration {
-        const TIMEOUT: Duration = Duration::from_millis(10);
-        TIMEOUT
+        match self {
+            ScriptStep::Sdo(_) => Duration::from_millis(1_000),
+            ScriptStep::Nmt { .. } => Duration::from_millis(1_000),
+            ScriptStep::QuickStop | ScriptStep::EnableOperation | ScriptStep::DisableOperation => {
+                Duration::from_millis(3_000)
+            }
+            ScriptStep::Settle(duration) => *duration + Duration::from_millis(1_000),
+        }
     }
 }
 

@@ -1,8 +1,8 @@
 use thiserror::Error;
-use tracing::info;
+use tracing::trace;
 
 use crate::{
-    motor::cia402::state::{Cia402Flags, Cia402State},
+    motor::cia402::{flags::Cia402Flags, state::Cia402State},
     oms::{home::HomeFlagsCW, position::PositionFlagsCW},
 };
 
@@ -69,21 +69,10 @@ impl ControlWord {
     }
 
     pub fn with_cia402_flags(self, flags: &Cia402Flags) -> Self {
-        info!("adding cia402flags to cw: {flags:?}");
-
+        trace!("adding cia402flags to cw: {flags:?}");
         let mask = Cia402Flags::all().bits();
-
-        info!("Cia402flags mask: {:#0b}", mask);
-        info!("self.bits() & !mask: {:#0b}", self.bits() & !mask);
-        info!("(flags.bits() & mask): {:#0b}", (flags.bits() & mask));
-
         let new_bits = (self.bits() & !mask) | (flags.bits() & mask);
-        info!("new_bits {:#0b}", new_bits);
-
-        let cw = ControlWord::from_bits(new_bits).expect("Bits size mismatch in with_cia402_flags");
-        info!("new cw: {cw:?}");
-
-        cw
+        ControlWord::from_bits(new_bits).expect("Bits size mismatch in with_cia402_flags")
     }
 }
 

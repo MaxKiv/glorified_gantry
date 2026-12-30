@@ -12,6 +12,71 @@ pub struct CycleTiming {
     cycle_execution_ns: u64,
 }
 
+impl CycleTiming {
+    pub fn cycle_number(&self) -> u64 {
+        self.cycle
+    }
+
+    pub fn cycle(&self) -> u64 {
+        self.cycle
+    }
+
+    pub fn expected_ns(&self) -> u64 {
+        self.cycle_expected_ns
+    }
+
+    pub fn cycle_expected_ns(&self) -> u64 {
+        self.cycle_expected_ns
+    }
+
+    pub fn actual_ns(&self) -> u64 {
+        self.cycle_actual_ns
+    }
+
+    pub fn cycle_actual_ns(&self) -> u64 {
+        self.cycle_actual_ns
+    }
+
+    pub fn jitter_ns(&self) -> i64 {
+        self.sync_to_sync_jitter_ns
+    }
+
+    pub fn sync_to_sync_jitter_ns(&self) -> i64 {
+        self.sync_to_sync_jitter_ns
+    }
+
+    pub fn feedback_duration_ns(&self) -> u64 {
+        self.feedback_duration_ns
+    }
+
+    pub fn cycle_execution_ns(&self) -> u64 {
+        self.cycle_execution_ns
+    }
+
+    pub fn execution_ns(&self) -> u64 {
+        self.cycle_execution_ns
+    }
+
+    pub fn is_overrun(&self) -> bool {
+        self.cycle_actual_ns > self.cycle_expected_ns && self.cycle_expected_ns > 0
+    }
+}
+
+impl std::fmt::Display for CycleTiming {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "cycle={} expected={}us actual={}us jitter={}us feedback={}us execution={}us",
+            self.cycle,
+            self.cycle_expected_ns / 1_000,
+            self.cycle_actual_ns / 1_000,
+            self.sync_to_sync_jitter_ns / 1_000,
+            self.feedback_duration_ns / 1_000,
+            self.cycle_execution_ns / 1_000,
+        )
+    }
+}
+
 pub struct TimeKeeper {
     state: CyclePhase,
     start_cycle: libc::timespec,
@@ -57,9 +122,10 @@ impl TimeKeeper {
 
     /// Produces timing stats from the current timekeeper stats
     pub fn get_cycle_timing(&self, cycle: u64) -> CycleTiming {
-        let execution_ns = 1_000_000_000i64
+        let execution_ns = (1_000_000_000i64
             * (self.sent_motor_setpoints.tv_sec - self.start_cycle.tv_sec)
-            + (self.sent_motor_setpoints.tv_nsec - self.start_cycle.tv_nsec);
+            + (self.sent_motor_setpoints.tv_nsec - self.start_cycle.tv_nsec))
+            .max(0);
 
         let actual_ns = if let Some(prev_start) = &self.prev_start {
             (1_000_000_000i64 * (self.start_cycle.tv_sec - prev_start.tv_sec)
@@ -71,9 +137,10 @@ impl TimeKeeper {
         let expected_ns = RT_CONFIG.cycle_period.as_nanos() as u64;
         let jitter_ns = actual_ns as i64 - expected_ns as i64;
 
-        let feedback_duration_ns =
-            (1_000_000_000i64 * (self.end_feedback.tv_sec - self.start_feedback.tv_sec)
-                + (self.end_feedback.tv_nsec - self.start_feedback.tv_nsec)) as u64;
+        let feedback_duration_ns = (1_000_000_000i64
+            * (self.end_feedback.tv_sec - self.start_feedback.tv_sec)
+            + (self.end_feedback.tv_nsec - self.start_feedback.tv_nsec))
+            .max(0) as u64;
 
         let cycle_timing = CycleTiming {
             cycle,
@@ -114,7 +181,9 @@ impl TimeKeeper {
 
     fn time_cycle_end(&mut self) {
         TimeKeeper::time(&mut self.end_cycle);
-        self.prev_start = Some(self.start_cycle);
+        if self.start_cycle.tv_sec != 0 || self.start_cycle.tv_nsec != 0 {
+            self.prev_start = Some(self.start_cycle);
+        }
     }
 
     pub fn on_cycle_end(&mut self) {

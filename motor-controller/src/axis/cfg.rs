@@ -1,6 +1,6 @@
 use crate::axis::Axis;
 use crate::axis::scaling::AxisScaling;
-use crate::{consts::pdo::MotorPdoConfig, motor::cfg::MotorConfig};
+use crate::motor::cfg::MotorConfig;
 
 /// Configuration struct for a single gantry axis
 #[derive(Clone)]

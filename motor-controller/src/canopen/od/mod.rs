@@ -5,7 +5,7 @@ use crate::{
     canopen::{
         od::{
             entry::{ODEntry, PdoSemantic},
-            mappable::MappableType::{self, RPDO},
+            mappable::MappableType,
             value::ODValue,
         },
         pdo::PdoType,

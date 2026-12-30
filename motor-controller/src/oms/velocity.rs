@@ -10,6 +10,7 @@ bitflags::bitflags! {
     /// Statusword OMS flags for Homing mode
     /// See datasheet page 71
     pub struct VelocityFlagsSW: u16 {
+        const TARGET_REACHED         = 1 << 10;
         const SPEED_IS_ZERO          = 1 << 12;
         const DEVIATION_ERROR        = 1 << 13;
     }

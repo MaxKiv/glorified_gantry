@@ -34,14 +34,18 @@ mod tests {
                 .unwrap();
 
             tokio_rt.block_on(async move {
-                loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                // Allow the CiA 402 startup script to bring both drives into
+                // OperationEnabled (a few 500 ms SYNC cycles), then send Idle
+                // and finally a clean shutdown command.
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                info!("tokio sending Idle");
+                rt_cmd_tx
+                    .send(&GantryCommand::Idle)
+                    .expect("failed to notify RT");
 
-                    info!("tokio sending gantry cmd");
-                    rt_cmd_tx
-                        .send(&GantryCommand::Idle)
-                        .expect("failed to notify RT");
-                }
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                info!("tokio sending Shutdown");
+                let _ = rt_cmd_tx.send(&GantryCommand::Shutdown);
             });
         });
 

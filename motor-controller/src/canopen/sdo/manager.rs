@@ -1,10 +1,10 @@
 use std::time::{Duration, Instant};
 
-use tracing::{debug, error, info, trace, warn};
+use tracing::{error, trace, warn};
 
 use crate::{
     canopen::{
-        CanOpen, CanOpenError,
+        CanOpenError,
         frame::NodeId,
         od::{entry::ODEntry, value::ODValue},
         sdo::{
@@ -122,12 +122,67 @@ impl SdoCommand {
     pub fn from_action(node: NodeId, action: &SdoAction) -> Self {
         match action {
             SdoAction::Download { entry, data } => {
-                // TODO: hacky?
-                let mut arr = [0u8; 8];
-                arr[..data.len()].copy_from_slice(data);
-                let raw = u64::from_le_bytes(arr);
-                let data = entry.semantic.to_odvalue(raw);
-                SdoCommand::download(node, entry, data)
+                let bytes = data;
+                let value = match entry.default {
+                    ODValue::Bool(_) => ODValue::Bool(bytes.first().copied().unwrap_or(0) != 0),
+                    ODValue::I8(_) => ODValue::I8(bytes.first().copied().unwrap_or(0) as i8),
+                    ODValue::U8(_) => ODValue::U8(bytes.first().copied().unwrap_or(0)),
+                    ODValue::I16(_) => {
+                        let mut raw = [0u8; 2];
+                        let n = bytes.len().min(2);
+                        raw[..n].copy_from_slice(&bytes[..n]);
+                        ODValue::I16(i16::from_le_bytes(raw))
+                    }
+                    ODValue::U16(_) => {
+                        let mut raw = [0u8; 2];
+                        let n = bytes.len().min(2);
+                        raw[..n].copy_from_slice(&bytes[..n]);
+                        ODValue::U16(u16::from_le_bytes(raw))
+                    }
+                    ODValue::I32(_) => {
+                        let mut raw = [0u8; 4];
+                        let n = bytes.len().min(4);
+                        raw[..n].copy_from_slice(&bytes[..n]);
+                        ODValue::I32(i32::from_le_bytes(raw))
+                    }
+                    ODValue::U32(_) => {
+                        let mut raw = [0u8; 4];
+                        let n = bytes.len().min(4);
+                        raw[..n].copy_from_slice(&bytes[..n]);
+                        ODValue::U32(u32::from_le_bytes(raw))
+                    }
+                    ODValue::I64(_) => {
+                        let mut raw = [0u8; 8];
+                        let n = bytes.len().min(8);
+                        raw[..n].copy_from_slice(&bytes[..n]);
+                        ODValue::I64(i64::from_le_bytes(raw))
+                    }
+                    ODValue::U64(_) => {
+                        let mut raw = [0u8; 8];
+                        let n = bytes.len().min(8);
+                        raw[..n].copy_from_slice(&bytes[..n]);
+                        ODValue::U64(u64::from_le_bytes(raw))
+                    }
+                    ODValue::VisibleString(_) => {
+                        let mut raw = [0u8; 8];
+                        let n = bytes.len().min(8);
+                        raw[..n].copy_from_slice(&bytes[..n]);
+                        ODValue::VisibleString(raw)
+                    }
+                    ODValue::OctetString(_) => {
+                        let mut raw = [0u8; 8];
+                        let n = bytes.len().min(8);
+                        raw[..n].copy_from_slice(&bytes[..n]);
+                        ODValue::OctetString(raw)
+                    }
+                    ODValue::Array(_) | ODValue::Other => {
+                        let mut raw = [0u8; 8];
+                        let n = bytes.len().min(8);
+                        raw[..n].copy_from_slice(&bytes[..n]);
+                        entry.semantic.to_odvalue(u64::from_le_bytes(raw))
+                    }
+                };
+                SdoCommand::download(node, entry, value)
             }
             SdoAction::Upload { entry } => SdoCommand::upload(node, entry),
         }

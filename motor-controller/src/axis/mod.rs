@@ -1,4 +1,4 @@
-use tracing::{debug, info, trace};
+use tracing::trace;
 use uom::si::f64::Length;
 
 use crate::{
@@ -92,8 +92,14 @@ impl GantryAxis {
         }
     }
 
+    pub fn on_cycle_start(&mut self) {
+        for motor in self.get_axis_motors_mut() {
+            motor.on_cycle_start();
+        }
+    }
+
     pub fn on_sync_feedback(&mut self) {
-        info!(system = "Axis", "on_sync_feedback");
+        trace!(system = "Axis", "on_sync_feedback");
         for motor in self.get_axis_motors_mut() {
             motor.on_sync_feedback();
         }
@@ -171,6 +177,62 @@ impl GantryAxis {
         for motor in self.get_axis_motors_mut() {
             motor.do_e_stop();
         }
+    }
+
+    pub fn reset_estop(&mut self) {
+        for motor in self.get_axis_motors_mut() {
+            motor.reset_estop();
+        }
+    }
+
+    pub fn is_estopped(&self) -> bool {
+        self.get_axis_motors_ref().any(|m| m.is_estopped())
+    }
+
+    pub fn tracking_error(&self) -> crate::telemetry::TrackingError {
+        // Expose the master tracking error; slave tracking is available from
+        // its own MotorFeedback in AxisFeedback.
+        self.master.tracking_error()
+    }
+
+    pub fn all_motors_operational(&self) -> bool {
+        self.get_axis_motors_ref().all(|m| m.is_operational())
+    }
+
+    pub fn all_motors_home_complete(&self) -> bool {
+        self.get_axis_motors_ref().all(|m| m.is_home_complete())
+    }
+
+    pub fn all_motors_profile_position_complete(&self) -> bool {
+        self.get_axis_motors_ref()
+            .all(|m| m.is_profile_position_complete())
+    }
+
+    pub fn all_motors_setpoint_complete(&self) -> bool {
+        self.get_axis_motors_ref().all(|m| m.is_setpoint_complete())
+    }
+
+    pub fn all_motors_in_cyclic_mode(&self) -> bool {
+        self.get_axis_motors_ref()
+            .all(|m| m.is_operational() && m.motor_state.opmode.is_cyclic_synchronous())
+    }
+
+    pub fn all_motors_in_active_opmode(&self) -> bool {
+        self.get_axis_motors_ref().all(|m| m.is_in_active_opmode())
+    }
+
+    pub fn all_motors_deenergised(&self) -> bool {
+        self.get_axis_motors_ref().all(|m| m.is_deenergised())
+    }
+
+    pub fn all_motors_velocity_complete(&self) -> bool {
+        self.get_axis_motors_ref()
+            .all(|m| m.is_profile_velocity_complete())
+    }
+
+    pub fn all_motors_torque_complete(&self) -> bool {
+        self.get_axis_motors_ref()
+            .all(|m| m.is_profile_torque_complete())
     }
 
     pub fn get_axis_feedback(&self) -> AxisFeedback {

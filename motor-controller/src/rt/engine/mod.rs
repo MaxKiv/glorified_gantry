@@ -2,6 +2,7 @@ pub mod cycle;
 pub mod fds;
 
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use socketcan::{CanSocket, EmbeddedFrame, Frame, Socket};
 use tracing::{debug, error, info, trace, warn};
@@ -25,6 +26,8 @@ use crate::{
         feedback::CycleFeedback,
         timerfd::{TimerFd, TimerType},
     },
+    telemetry::{BusStatistics, CanBusCounters},
+    trajectory::GantryTrajectory,
 };
 
 const CMD_CHANNEL_SIZE: usize = RT_CONFIG.cmd_channel_size;
@@ -52,6 +55,14 @@ pub struct MotorSetpoint {
     pub target_torque: i16,
 }
 
+struct ActiveTrajectory {
+    trajectory: GantryTrajectory,
+    started_at: Option<Instant>,
+    start_positions: [Option<Length>; 3],
+    duration: std::time::Duration,
+    final_applied: bool,
+}
+
 pub struct RtEngine {
     can_interface: String,
     canopen: CanOpen,
@@ -74,6 +85,16 @@ pub struct RtEngine {
     gantry: Gantry,
 
     current_cmd: GantryCommand,
+    operational_reported: bool,
+    active_command_completed: bool,
+    estop_latched: bool,
+    active_trajectory: Option<ActiveTrajectory>,
+
+    stats: BusStatistics,
+    last_can_counters: CanBusCounters,
+    last_bus_sample: Instant,
+    started_at: Instant,
+    last_telemetry: Instant,
 
     fds: RtEngineFds,
     cycle_state: CycleState,
@@ -145,6 +166,11 @@ impl RtEngine {
         trace!(system = "RtEngine", "Constructing Gantry");
         let gantry = Gantry::with_cfg(gantry_cfg.clone());
 
+        let now = Instant::now();
+        let stats = BusStatistics {
+            bitrate_bps: RT_CONFIG.can_bitrate_bps,
+            ..BusStatistics::default()
+        };
         let mut rt = Self {
             can_interface,
             canopen,
@@ -153,6 +179,15 @@ impl RtEngine {
             cmd_queue: Fifo::<GantryCommand, CMD_QUEUE_SIZE>::new(),
             cycle_state: CycleState::new(),
             current_cmd: GantryCommand::default(),
+            operational_reported: false,
+            active_command_completed: false,
+            estop_latched: false,
+            active_trajectory: None,
+            stats,
+            last_can_counters: CanBusCounters::default(),
+            last_bus_sample: now,
+            started_at: now,
+            last_telemetry: now,
             event_tx,
             cfg: gantry_cfg,
             gantry,
@@ -202,12 +237,23 @@ impl RtEngine {
 
             // Schedule non-i/o work for all governed axi (and thus their motors)
             trace!(system = "RtEngine", "ticking Gantry");
-            let mut ctx = TickCtx::new(&mut self.canopen);
-            self.gantry.tick(&mut ctx);
+            {
+                let mut ctx = TickCtx::new(&mut self.canopen);
+                self.gantry.tick(&mut ctx);
+            }
+            self.emit_status_events();
 
-            // Wait for event to happen: Poll FDs
+            // Send queued SDO requests promptly outside cyclic mode. During
+            // cyclic operation SDOs are sent only in the SDO window below.
+            if self.state != RtState::Cyclic {
+                self.canopen.send_single_sdo();
+            }
+
+            // Wait for event to happen: Poll FDs. Outside cyclic mode use a
+            // short timeout so newly queued SDOs are dispatched promptly.
             trace!(system = "RtEngine", "Start polling fds");
-            if self.fds.poll() < 0 {
+            let poll_timeout_ms = if self.state == RtState::Cyclic { -1 } else { 1 };
+            if self.fds.poll(poll_timeout_ms) < 0 {
                 let error = std::io::Error::last_os_error();
                 if error.kind() == std::io::ErrorKind::Interrupted {
                     trace!(system = "RtEngine", "poll Interrupted");
@@ -258,14 +304,12 @@ impl RtEngine {
             // This sends at most 1 SDO call out to a device, in an attempt to guarantee never
             // exceeding the synchronisation window
             trace!(system = "RtEngine", "service SDO");
-            if self.state == RtState::Cyclic {
-                // Only send out SDO messages during the SDO Window in cyclic modes
-                if self.cycle_state.phase == CyclePhase::SdoWindow {
-                    // TODO: check against time left in SDO window?
-                    self.canopen.send_single_sdo();
-                }
-            } else {
-                // In other modes we can send out SDO messages whenever
+            let send_sdo_now = self.state != RtState::Cyclic
+                || self.cycle_state.phase == CyclePhase::SdoWindow
+                // During startup/PDO remap the drives are pre-operational and
+                // emit no TPDOs, so service configuration SDOs promptly.
+                || !self.gantry.all_motors_operational();
+            if send_sdo_now {
                 self.canopen.send_single_sdo();
             }
 
@@ -277,28 +321,32 @@ impl RtEngine {
     }
 
     fn process_can_rx(&mut self) {
-        for _ in 0..RT_CONFIG.can_frames_per_poll {
+        // Drain all currently queued CAN frames (bounded to avoid starving
+        // timers if the bus is saturated). Reading only a single frame per
+        // poll made a multi-drive SYNC response miss the feedback deadline.
+        const MAX_FRAMES_PER_POLL: usize = 64;
+        for _ in 0..MAX_FRAMES_PER_POLL {
             // Read raw can frame
             match self.canopen.read_raw_frame() {
                 Ok(frame) => {
-                    info!(
+                    trace!(
                         system = "CAN",
-                        "CAN RX id={:#x} data={:?}",
-                        frame.raw_id(),
-                        &frame.data()[..frame.data().len()]
+                        can_id = frame.raw_id(),
+                        dlc = frame.data().len(),
+                        "CAN RX"
                     );
 
                     // Try parse into CANOpen data frame
                     let Ok(parsed) = CanOpenFrame::from_canframe(frame) else {
-                        error!(
+                        self.stats.can_errors = self.stats.can_errors.saturating_add(1);
+                        warn!(
                             system = "CAN",
-                            "Unable to parse CAN RX id={:#x} data={:?}",
-                            frame.raw_id(),
-                            &frame.data()
+                            can_id = frame.raw_id(),
+                            "Unable to parse CAN RX frame"
                         );
                         continue;
                     };
-                    info!(system = "CAN", "CAN RX Parsed: {:?}", frame);
+                    trace!(system = "CAN", frame = ?parsed, "CAN RX Parsed");
 
                     // Dispatch adressed messages to their recipient
                     if let Some(msg_id) = parsed.node_id {
@@ -318,17 +366,19 @@ impl RtEngine {
                 }
 
                 Err(error) => {
-                    // Ignore WouldBlock
-                    if error.kind() != std::io::ErrorKind::WouldBlock {
-                        error!("CAN RX error: {error}");
+                    // Ignore WouldBlock and stop draining this batch.
+                    if error.kind() == std::io::ErrorKind::WouldBlock {
+                        break;
                     }
+                    error!("CAN RX error: {error}");
+                    self.stats.can_errors = self.stats.can_errors.saturating_add(1);
                 }
             }
         }
     }
 
     fn process_cmd_rx(&mut self) {
-        info!("process_cmd_rx");
+        debug!("process_cmd_rx");
         // Drain command queue into internal state transition queue
         // the commands in the internal queue will be drained and and acted upon at the start of a
         // SYNC cycle
@@ -340,7 +390,7 @@ impl RtEngine {
                         error!("RT CMD RX unable to push {:?}", err);
                     }
 
-                    info!("RT pushed cmd: {:?} -> {}", cmd, self.cmd_queue);
+                    debug!("RT pushed cmd: {:?} -> {}", cmd, self.cmd_queue);
                 }
             }
             Err(err) => {
@@ -353,6 +403,39 @@ impl RtEngine {
         // Reset SYNC timer
         self.fds.sync_timer.reset().map_err(|_| RtError::Timer)?;
 
+        // Reset per-cycle TPDO reception tracking
+        self.gantry.on_cycle_start();
+
+        // Make sure any unfinished phase from an overrun/missing TPDO is
+        // closed cleanly before transitioning into the next cycle.
+        match self.cycle_state.phase {
+            CyclePhase::SdoWindow | CyclePhase::CycleEnd => {}
+            CyclePhase::WaitingForTpdo => {
+                if self.gantry.all_motors_operational() {
+                    self.stats.feedback_timeouts = self.stats.feedback_timeouts.saturating_add(1);
+                }
+                self.cycle_state.on_feedback_deadline_elapsed();
+            }
+            CyclePhase::SendingSync => {
+                self.cycle_state
+                    .transition_cycle_phase(CyclePhase::WaitingForTpdo);
+                if self.gantry.all_motors_operational() {
+                    self.stats.feedback_timeouts = self.stats.feedback_timeouts.saturating_add(1);
+                }
+                self.cycle_state.on_feedback_deadline_elapsed();
+            }
+            CyclePhase::ReceivedTpdo => {
+                self.cycle_state
+                    .transition_cycle_phase(CyclePhase::SentRpdo);
+                self.cycle_state
+                    .transition_cycle_phase(CyclePhase::SdoWindow);
+            }
+            CyclePhase::SentRpdo => {
+                self.cycle_state
+                    .transition_cycle_phase(CyclePhase::SdoWindow);
+            }
+        }
+
         // Calculate timing metrics for previous cycle
         self.cycle_state
             .transition_cycle_phase(CyclePhase::CycleEnd);
@@ -361,33 +444,95 @@ impl RtEngine {
         self.cycle_state
             .transition_cycle_phase(CyclePhase::SendingSync);
 
-        // Process cmds, drains internal command queue
-        // TODO
-        if !self.cmd_queue.is_empty() {
-            let cmd = self
-                .cmd_queue
-                .pop()
-                .expect("CMD Queue checks out to be non-empty, but pop() returns Error");
-
-            match cmd.clone() {
-                GantryCommand::CyclicSetpoint(gantry_setpoint)
-                | GantryCommand::Setpoint(gantry_setpoint) => {
-                    self.gantry.new_gantry_setpoint(gantry_setpoint);
+        // Drain all queued commands at the cycle boundary. Newer cyclic
+        // setpoints replace older ones in the same cycle (latest-value
+        // semantics), which keeps the RT loop responsive under streaming.
+        let mut processed_command = false;
+        while let Ok(cmd) = self.cmd_queue.pop() {
+            processed_command = true;
+            let accepted = match &cmd {
+                GantryCommand::CyclicSetpoint(gantry_setpoint) => {
+                    if !self.estop_latched {
+                        self.gantry.new_gantry_setpoint(gantry_setpoint.clone());
+                        self.active_trajectory = None;
+                        self.state = RtState::Cyclic;
+                    }
+                    !self.estop_latched
+                }
+                GantryCommand::Setpoint(gantry_setpoint) => {
+                    if !self.estop_latched {
+                        self.gantry.new_gantry_setpoint(gantry_setpoint.clone());
+                        self.active_trajectory = None;
+                        if self.state == RtState::Cyclic {
+                            self.state = RtState::SingleCycle;
+                        }
+                    }
+                    !self.estop_latched
+                }
+                GantryCommand::Trajectory(trajectory) => {
+                    if !self.estop_latched {
+                        self.begin_trajectory(trajectory.clone());
+                        self.state = RtState::Cyclic;
+                    }
+                    !self.estop_latched
+                }
+                GantryCommand::ResetEstop => {
+                    self.estop_latched = false;
+                    self.gantry.reset_estop();
+                    self.state = RtState::SingleCycle;
+                    true
                 }
                 GantryCommand::Home => {
-                    self.gantry
-                        .new_gantry_setpoint(GantrySetpoint::new_home_all_axis());
-                    self.set_rt_state(RtState::SingleCycle);
+                    if !self.estop_latched {
+                        self.gantry
+                            .new_gantry_setpoint(GantrySetpoint::new_home_all_axis());
+                        self.active_trajectory = None;
+                        self.set_rt_state(RtState::SingleCycle);
+                    }
+                    !self.estop_latched
                 }
                 GantryCommand::Idle => {
-                    self.gantry
-                        .new_gantry_setpoint(GantrySetpoint::new_home_all_axis());
-                    // TODO: Transition to cia402 disabled?
+                    self.gantry.new_gantry_setpoint(GantrySetpoint::new_idle());
+                    self.active_trajectory = None;
                     self.set_rt_state(RtState::Idle);
-                    todo!("GantryCommand::Idle");
+                    true
                 }
+                GantryCommand::Shutdown => {
+                    info!("RT shutting down on frontend command");
+                    self.set_rt_state(RtState::Shutdown);
+                    self.event_tx.push(GantryEvent::Shutdown);
+                    self.event_tx.notify();
+                    true
+                }
+            };
+            if accepted {
+                self.active_command_completed = false;
+                self.current_cmd = cmd.clone();
+            } else {
+                warn!(
+                    system = "RtEngine",
+                    "Ignoring command while ESTOP is latched: {:?}", cmd
+                );
             }
-            self.current_cmd = cmd;
+            if matches!(cmd, GantryCommand::Shutdown) {
+                break;
+            }
+        }
+
+        if processed_command && self.state != RtState::Shutdown {
+            // Let motors schedule any required CiA402 transition / PDO remap
+            // before this cycle's RPDO is built.
+            {
+                let mut ctx = TickCtx::new(&mut self.canopen);
+                self.gantry.tick(&mut ctx);
+            }
+        }
+
+        if self.active_trajectory.is_some()
+            && !self.estop_latched
+            && self.state != RtState::Shutdown
+        {
+            self.update_trajectory_setpoints();
         }
 
         // Write SYNC
@@ -409,6 +554,158 @@ impl RtEngine {
         Ok(())
     }
 
+    fn begin_trajectory(&mut self, trajectory: GantryTrajectory) {
+        let now = Instant::now();
+        let feedback = self.gantry.get_gantry_feedback();
+        let start_positions = [
+            feedback.x.as_ref().map(|a| a.master.pos),
+            feedback.y.as_ref().map(|a| a.master.pos),
+            feedback.z.as_ref().map(|a| a.master.pos),
+        ];
+        let duration =
+            trajectory.duration(start_positions[0], start_positions[1], start_positions[2]);
+        let trajectory_for_sample = trajectory.clone();
+        self.active_trajectory = Some(ActiveTrajectory {
+            trajectory,
+            started_at: None,
+            start_positions,
+            duration,
+            final_applied: false,
+        });
+        let _ = now;
+        // Apply the first setpoint immediately so the mode switch/remap is
+        // scheduled with the correct target type.
+        let mut gantry_setpoint = GantrySetpoint {
+            x: None,
+            y: None,
+            z: None,
+        };
+        if let (Some(axis_traj), Some(axis_cfg)) = (&trajectory_for_sample.x, &self.cfg.x) {
+            gantry_setpoint.x = Some(axis_traj.sample(
+                start_positions[0].unwrap_or_default(),
+                std::time::Duration::ZERO,
+                &axis_cfg.scaling,
+            ));
+        }
+        if let (Some(axis_traj), Some(axis_cfg)) = (&trajectory_for_sample.y, &self.cfg.y) {
+            gantry_setpoint.y = Some(axis_traj.sample(
+                start_positions[1].unwrap_or_default(),
+                std::time::Duration::ZERO,
+                &axis_cfg.scaling,
+            ));
+        }
+        if let (Some(axis_traj), Some(axis_cfg)) = (&trajectory_for_sample.z, &self.cfg.z) {
+            gantry_setpoint.z = Some(axis_traj.sample(
+                start_positions[2].unwrap_or_default(),
+                std::time::Duration::ZERO,
+                &axis_cfg.scaling,
+            ));
+        }
+        self.gantry.new_gantry_setpoint(gantry_setpoint);
+    }
+
+    fn update_trajectory_setpoints(&mut self) {
+        // Wait until all drives are actually operating in the trajectory's
+        // cyclic mode (i.e. any required PDO remap finished) before advancing
+        // the trajectory clock.
+        if self
+            .active_trajectory
+            .as_ref()
+            .is_some_and(|t| t.started_at.is_none())
+        {
+            if !self.gantry.all_motors_in_cyclic_mode()
+                || !self.gantry.all_motors_in_active_opmode()
+            {
+                return;
+            }
+            if let Some(active) = self.active_trajectory.as_mut() {
+                active.started_at = Some(Instant::now());
+            }
+        }
+        let Some(active) = self.active_trajectory.as_ref() else {
+            return;
+        };
+        if active.final_applied {
+            return;
+        }
+        let started_at = active.started_at.unwrap_or_else(Instant::now);
+        let elapsed = started_at.elapsed();
+        let trajectory = active.trajectory.clone();
+        let start_positions = active.start_positions;
+        let finished = elapsed >= active.duration;
+        let mut gantry_setpoint = GantrySetpoint {
+            x: None,
+            y: None,
+            z: None,
+        };
+        if let (Some(axis_traj), Some(axis_cfg)) = (&trajectory.x, &self.cfg.x) {
+            gantry_setpoint.x = Some(axis_traj.sample(
+                start_positions[0].unwrap_or_default(),
+                elapsed,
+                &axis_cfg.scaling,
+            ));
+        }
+        if let (Some(axis_traj), Some(axis_cfg)) = (&trajectory.y, &self.cfg.y) {
+            gantry_setpoint.y = Some(axis_traj.sample(
+                start_positions[1].unwrap_or_default(),
+                elapsed,
+                &axis_cfg.scaling,
+            ));
+        }
+        if let (Some(axis_traj), Some(axis_cfg)) = (&trajectory.z, &self.cfg.z) {
+            gantry_setpoint.z = Some(axis_traj.sample(
+                start_positions[2].unwrap_or_default(),
+                elapsed,
+                &axis_cfg.scaling,
+            ));
+        }
+        self.gantry.new_gantry_setpoint(gantry_setpoint);
+        if finished && let Some(active) = self.active_trajectory.as_mut() {
+            active.final_applied = true;
+        }
+    }
+
+    fn trigger_estop(&mut self) {
+        if self.estop_latched {
+            return;
+        }
+        self.estop_latched = true;
+        self.active_trajectory = None;
+        self.gantry.do_e_stop();
+        // Apply the quick-stop controlword immediately for this cycle.
+        {
+            let mut ctx = TickCtx::new(&mut self.canopen);
+            self.gantry.tick(&mut ctx);
+        }
+        self.event_tx.push(GantryEvent::Error);
+        self.event_tx.notify();
+    }
+
+    fn update_bus_statistics(&mut self) {
+        let now = Instant::now();
+        let current = self.canopen.io_counters();
+        let delta = current.delta_since(&self.last_can_counters);
+        let window = now.duration_since(self.last_bus_sample);
+        self.stats.tx_frames = current.tx_frames;
+        self.stats.rx_frames = current.rx_frames;
+        self.stats.tx_bytes = current.tx_bytes;
+        self.stats.rx_bytes = current.rx_bytes;
+        self.stats.elapsed = now.duration_since(self.started_at);
+
+        let window_secs = window.as_secs_f64();
+        if window_secs > 0.0 && self.stats.bitrate_bps > 0 {
+            let bits = delta.wire_bits() as f64;
+            let capacity = self.stats.bitrate_bps as f64 * window_secs;
+            let load = (bits / capacity * 100.0).clamp(0.0, 100.0);
+            self.stats.bus_load_percent = load;
+            if load > self.stats.peak_bus_load_percent {
+                self.stats.peak_bus_load_percent = load;
+            }
+        }
+        self.last_can_counters = current;
+        self.last_bus_sample = now;
+    }
+
     fn feedback_deadline_exceeded(&mut self) {
         // Check timer expirations
         let expirations = self
@@ -422,13 +719,15 @@ impl RtEngine {
             error!("RT overrun: {} feedback timer expirations", expirations);
         }
 
+        self.stats.feedback_timeouts = self.stats.feedback_timeouts.saturating_add(1);
         let cycle_timing = self.cycle_state.get_cycle_timing();
         error!(
-            "Device feedback did not arrive in time! - {:?}",
-            cycle_timing
+            system = "RtEngine",
+            feedback_timeout = true,
+            timing = %cycle_timing,
+            "Device feedback did not arrive in time"
         );
 
-        // TODO: what to do here?
         self.cycle_state.on_feedback_deadline_elapsed();
     }
 
@@ -443,16 +742,17 @@ impl RtEngine {
         let skew = self.gantry.get_axi_skew();
         debug!(system = "RtEngine", "Axis skew: {}", skew);
 
-        // ESTOP if axis skew is too large
-        if skew.exceeds(Length::new::<millimeter>(RT_CONFIG.max_axis_skew_mm)) {
+        // ESTOP if axis skew is too large (latched until ResetEstop).
+        if !self.estop_latched
+            && skew.exceeds(Length::new::<millimeter>(RT_CONFIG.max_axis_skew_mm))
+        {
             error!(
                 system = "RtEngine",
-                "Excessive axis skew detected: {} > {:?}mm", skew, RT_CONFIG.max_axis_skew_mm,
+                skew = %skew,
+                limit_mm = RT_CONFIG.max_axis_skew_mm,
+                "Excessive axis skew detected -> ESTOP"
             );
-
-            self.gantry.do_e_stop();
-            self.cycle_state
-                .transition_cycle_phase(CyclePhase::SdoWindow);
+            self.trigger_estop();
         }
 
         for axis in self.gantry.get_axi_mut() {
@@ -469,26 +769,56 @@ impl RtEngine {
             // at the motors within 1-5ms delay.
             // In profile modes motors act immediately on new setpoints
             // In cyclic modes the motors wait for the next SYNC
-            self.canopen
-                .send_motor_rpdoset(axis_rpdos.master, &axis.master.id);
+            if let Err(err) = self
+                .canopen
+                .send_motor_rpdoset(axis_rpdos.master, &axis.master.id)
+            {
+                self.stats.can_errors = self.stats.can_errors.saturating_add(1);
+                warn!(system = "RtEngine", node = axis.master.id.node_id.u8(), error = ?err, "Unable to send RPDO set");
+            }
             if let Some(ref slave) = axis.slave {
                 assert!(
                     axis_rpdos.slave.is_some(),
                     "RtEngine - axis.get_rpdos() returns None for slave axis, but axis.slave is_some()"
                 );
-                self.canopen
-                    .send_motor_rpdoset(axis_rpdos.slave.unwrap(), &slave.id);
+                if let Err(err) = self
+                    .canopen
+                    .send_motor_rpdoset(axis_rpdos.slave.unwrap(), &slave.id)
+                {
+                    self.stats.can_errors = self.stats.can_errors.saturating_add(1);
+                    warn!(system = "RtEngine", node = slave.id.node_id.u8(), error = ?err, "Unable to send RPDO set");
+                }
             }
         }
 
         self.cycle_state
             .transition_cycle_phase(CyclePhase::SentRpdo);
 
+        self.update_bus_statistics();
+
         // Construct CycleFeedback for async consumption
         let gantry_feedback = self.gantry.get_gantry_feedback();
         let cycle_timing = self.cycle_state.get_cycle_timing();
-        let cycle_feedback = CycleFeedback::new(cycle_timing, skew, gantry_feedback);
-        self.event_tx.push(GantryEvent::Feedback(cycle_feedback));
+        let cycle_feedback =
+            CycleFeedback::new_with_statistics(cycle_timing, skew, gantry_feedback, self.stats);
+        self.event_tx
+            .push(GantryEvent::Feedback(cycle_feedback.clone()));
+
+        // Periodic telemetry event + structured log line.
+        if self.last_telemetry.elapsed() >= RT_CONFIG.telemetry_period {
+            self.last_telemetry = Instant::now();
+            info!(
+                system = "RtEngine",
+                cycle = cycle_timing.cycle_number(),
+                timing = %cycle_timing,
+                skew = %cycle_feedback.skew(),
+                bus_load_percent = self.stats.bus_load_percent,
+                peak_bus_load_percent = self.stats.peak_bus_load_percent,
+                tracking_x = cycle_feedback.tracking_error().map(|e| e.to_string()),
+                "telemetry"
+            );
+            self.event_tx.push(GantryEvent::Telemetry(cycle_feedback));
+        }
         // Notify async side
         self.event_tx.notify();
 
@@ -499,9 +829,59 @@ impl RtEngine {
         // The SDO window is further picked up in the main RT loop
     }
 
+    fn emit_status_events(&mut self) {
+        let mut notify = false;
+
+        if !self.operational_reported && self.gantry.all_motors_operational() {
+            self.operational_reported = true;
+            info!(system = "RtEngine", "All motors operational");
+            self.event_tx.push(GantryEvent::Operational);
+            notify = true;
+        }
+
+        if !self.active_command_completed {
+            let completed = match &self.current_cmd {
+                GantryCommand::Home => self.gantry.all_motors_home_complete(),
+                GantryCommand::Setpoint(_) | GantryCommand::CyclicSetpoint(_) => {
+                    self.gantry.all_motors_setpoint_complete()
+                }
+                GantryCommand::Trajectory(_) => {
+                    self.active_trajectory.as_ref().is_some_and(|t| {
+                        t.started_at
+                            .is_some_and(|start| start.elapsed() >= t.duration)
+                    }) && self.gantry.all_motors_setpoint_complete()
+                }
+                GantryCommand::ResetEstop => {
+                    !self.estop_latched && self.gantry.all_motors_operational()
+                }
+                GantryCommand::Idle => self.gantry.all_motors_deenergised(),
+                _ => false,
+            };
+            if completed {
+                self.active_command_completed = true;
+                if matches!(self.current_cmd, GantryCommand::Trajectory(_)) {
+                    self.active_trajectory = None;
+                }
+                info!(
+                    system = "RtEngine",
+                    command = ?self.current_cmd,
+                    "Command completed"
+                );
+                self.event_tx
+                    .push(GantryEvent::CommandCompleted(self.current_cmd.clone()));
+                notify = true;
+            }
+        }
+
+        if notify {
+            self.event_tx.notify();
+        }
+    }
+
     fn to_error_state(&mut self, arg: &'static str) {
+        error!(system = "RtEngine", error = arg, "RT engine fault");
+        self.do_e_stop();
         self.set_rt_state(RtState::Faulted);
-        todo!("TODO error_state for: {}", arg)
     }
 
     fn to_safe_state(&mut self) {
@@ -515,6 +895,7 @@ impl RtEngine {
     }
 
     fn do_e_stop(&mut self) {
+        self.estop_latched = true;
         self.gantry.do_e_stop();
         self.state = RtState::Faulted;
     }

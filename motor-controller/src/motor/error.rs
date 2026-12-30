@@ -1,10 +1,7 @@
 use crate::{
     canopen::{
         CanOpenError,
-        sdo::{
-            SdoError,
-            manager::{SdoFailure, SdoManagerError},
-        },
+        sdo::manager::{SdoFailure, SdoManagerError},
     },
     motor::{
         cia402::{manager::Cia402Manager, state::Cia402State},

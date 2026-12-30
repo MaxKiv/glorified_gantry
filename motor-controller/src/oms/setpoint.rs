@@ -26,7 +26,7 @@ impl Setpoint {
     pub fn required_opmode(&self) -> OperationMode {
         match self {
             Setpoint::ProfilePosition(_) => OperationMode::ProfilePosition,
-            Setpoint::ProfileVelocity(_) => OperationMode::Velocity,
+            Setpoint::ProfileVelocity(_) => OperationMode::ProfileVelocity,
             Setpoint::ProfileTorque(_) => OperationMode::ProfileTorque,
             Setpoint::Home(_) => OperationMode::Homing,
             Setpoint::CyclicPosition(_) => OperationMode::CyclicSynchronousPosition,

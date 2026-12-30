@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct StatusWord: u16 {

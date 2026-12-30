@@ -48,12 +48,12 @@ impl RtEngineFds {
         self.poll_fds[SYNC_FD].revents & libc::POLLIN != 0
     }
 
-    pub fn poll(&mut self) -> i32 {
+    pub fn poll(&mut self, timeout_ms: i32) -> i32 {
         unsafe {
             libc::poll(
                 self.poll_fds.as_mut_ptr(),
                 self.poll_fds.len() as libc::nfds_t,
-                -1,
+                timeout_ms,
             )
         }
     }

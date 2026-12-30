@@ -1,9 +1,6 @@
-use crate::{
-    canopen::{
-        frame::NodeId,
-        sdo::{SdoDownload, SdoUpload},
-    },
-    motor::cia402::state::Cia402Identifier,
+use crate::canopen::{
+    frame::NodeId,
+    sdo::{SdoDownload, SdoUpload},
 };
 
 use socketcan::{CanFrame, Frame};
@@ -65,7 +62,13 @@ impl SdoFrame {
                 let cmd = SdoCommandSpecifier::expedited_download(len)
                     .expect("SDO expedited download requires 1-4 data bytes");
 
-                Self::new_raw_request(node.clone(), cmd, od_entry.index, od_entry.sub, &data)
+                Self::new_raw_request(
+                    node.clone(),
+                    cmd,
+                    od_entry.index,
+                    od_entry.sub,
+                    &data[..len],
+                )
             }
             SdoDownload::Raw(super::RawSdoDownload {
                 node,
@@ -78,7 +81,7 @@ impl SdoFrame {
                 let cmd = SdoCommandSpecifier::expedited_download(*len)
                     .expect("SDO expedited download requires 1-4 data bytes");
 
-                Self::new_raw_request(node.clone(), cmd, *index, *sub, data)
+                Self::new_raw_request(node.clone(), cmd, *index, *sub, &data[..*len])
             }
         }
     }

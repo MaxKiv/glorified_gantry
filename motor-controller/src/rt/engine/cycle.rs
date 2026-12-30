@@ -1,4 +1,4 @@
-use tracing::{debug, info, warn};
+use tracing::{debug, trace};
 
 use crate::rt::timekeeper::{CycleTiming, TimeKeeper};
 
@@ -35,7 +35,10 @@ impl CycleState {
     pub fn new() -> Self {
         CycleState {
             cycle: 0u64,
-            phase: CyclePhase::SendingSync,
+            // A fresh state is ready to start its first SYNC cycle; using
+            // SdoWindow makes the initial CycleEnd -> SendingSync transition
+            // valid in start_sync_cycle().
+            phase: CyclePhase::SdoWindow,
             timekeeper: TimeKeeper::new(),
         }
     }
@@ -48,8 +51,9 @@ impl CycleState {
         );
 
         // TODO: what should the error behavior be when feedback is delayed?
-        warn!(
-            "TODO figure out feedback delay behavior in CycleState::on_feedback_deadline_elapsed -> restarting cycle..."
+        debug!(
+            system = "RtEngine",
+            "feedback deadline elapsed -> restarting cycle"
         );
         self.transition_cycle_phase(self.phase.next());
         self.transition_cycle_phase(self.phase.next());
@@ -74,29 +78,29 @@ impl CycleState {
         // Timekeeping
         match self.phase {
             CyclePhase::SendingSync => {
-                info!(phase = "SendingSync", "Start new cycle");
+                trace!(phase = "SendingSync", "Start new cycle");
                 self.timekeeper.on_sync_cycle_start();
             }
             CyclePhase::WaitingForTpdo => {
-                info!(phase = "WaitingForTpdo", "Waiting for TPDO");
+                trace!(phase = "WaitingForTpdo", "Waiting for TPDO");
                 self.timekeeper.on_start_waiting_for_feedback();
             }
             CyclePhase::ReceivedTpdo => {
-                info!(phase = "ReceivedTpdo", "Feedback received");
+                trace!(phase = "ReceivedTpdo", "Feedback received");
                 self.timekeeper.on_receive_feedback();
             }
             CyclePhase::SentRpdo => {
-                info!(phase = "SentRpdo", "Setpoints sent");
+                trace!(phase = "SentRpdo", "Setpoints sent");
                 self.timekeeper.on_motor_setpoints_sent();
             }
             CyclePhase::SdoWindow => {
-                info!(phase = "SdoWindow", "Start SDO window");
+                trace!(phase = "SdoWindow", "Start SDO window");
                 self.timekeeper.on_sdo_window_start();
             }
             CyclePhase::CycleEnd => {
                 self.timekeeper.on_cycle_end();
                 let ct = self.get_cycle_timing();
-                info!(phase = "CycleEnd", "End SYNC Cycle - {:?}", ct);
+                trace!(phase = "CycleEnd", "End SYNC Cycle - {:?}", ct);
                 self.cycle += 1;
             }
         }

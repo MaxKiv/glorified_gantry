@@ -16,6 +16,8 @@ pub mod rt;
 pub mod setpoint;
 pub mod spsc;
 pub mod sw;
+pub mod telemetry;
+pub mod trajectory;
 
 #[cfg(test)]
 #[path = "../tests/common.rs"]

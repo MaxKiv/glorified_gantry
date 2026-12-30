@@ -19,11 +19,12 @@ use crate::{
         sdo::{SdoDownload, SdoRequest, SdoUpload, frame::SdoFrame},
         sync::SyncMessage,
     },
-    motor::cia402::state::Cia402Identifier,
+    motor::cia402::identifier::Cia402Identifier,
 };
-use socketcan::{CanDataFrame, CanFrame, CanSocket, Frame, Socket};
+use socketcan::{CanDataFrame, CanFrame, CanSocket, EmbeddedFrame, Frame, Socket};
+use std::cell::Cell;
 use std::os::fd::{AsRawFd, RawFd};
-use tracing::{debug, error, info, trace};
+use tracing::{debug, error, trace};
 
 const SDO_EVENT_Q_SIZE: usize = 64;
 
@@ -60,6 +61,10 @@ pub struct CanOpen {
     can: socketcan::CanSocket,
     sync_frame: CanFrame,
     pending_sdo: Fifo<SdoManagerRequest, SDO_EVENT_Q_SIZE>,
+    tx_frames: Cell<u64>,
+    tx_bytes: Cell<u64>,
+    rx_frames: Cell<u64>,
+    rx_bytes: Cell<u64>,
 }
 
 impl CanOpen {
@@ -72,12 +77,35 @@ impl CanOpen {
             can,
             sync_frame,
             pending_sdo: Fifo::new(),
+            tx_frames: Cell::new(0),
+            tx_bytes: Cell::new(0),
+            rx_frames: Cell::new(0),
+            rx_bytes: Cell::new(0),
+        }
+    }
+
+    fn record_tx(&self, frame: &CanFrame) {
+        self.tx_frames.set(self.tx_frames.get() + 1);
+        self.tx_bytes
+            .set(self.tx_bytes.get() + frame.data().len() as u64);
+    }
+
+    /// Snapshot of frame counters maintained by this socket wrapper.
+    pub fn io_counters(&self) -> crate::telemetry::CanBusCounters {
+        crate::telemetry::CanBusCounters {
+            tx_frames: self.tx_frames.get(),
+            tx_bytes: self.tx_bytes.get(),
+            rx_frames: self.rx_frames.get(),
+            rx_bytes: self.rx_bytes.get(),
         }
     }
 
     pub fn read_raw_frame(&self) -> socketcan::IoResult<CanFrame> {
-        let frame = self.can.read_raw_frame()?;
-        Ok(frame.into())
+        let frame: CanFrame = self.can.read_raw_frame()?.into();
+        self.rx_frames.set(self.rx_frames.get() + 1);
+        self.rx_bytes
+            .set(self.rx_bytes.get() + frame.data().len() as u64);
+        Ok(frame)
     }
 
     pub fn raw_fd(&self) -> RawFd {
@@ -88,7 +116,9 @@ impl CanOpen {
         debug!(system = "CANOpen", "send SYNC",);
         self.can
             .write_frame(&self.sync_frame)
-            .map_err(|_| CanOpenError::Sync)
+            .map_err(|_| CanOpenError::Sync)?;
+        self.record_tx(&self.sync_frame);
+        Ok(())
     }
 
     pub fn send_nmt(
@@ -107,6 +137,7 @@ impl CanOpen {
         self.can
             .write_frame(&frame.inner)
             .map_err(|_| CanOpenError::Nmt(cmd, motor.clone()))?;
+        self.record_tx(&frame.inner);
 
         Ok(())
     }
@@ -146,9 +177,10 @@ impl CanOpen {
             frame
         );
 
-        self.can
-            .write_frame(&frame.inner)
-            .map_err(|_| CanOpenError::RpdoSend(frame, motor.clone()))?;
+        if self.can.write_frame(&frame.inner).is_err() {
+            return Err(CanOpenError::RpdoSend(frame, motor.clone()));
+        }
+        self.record_tx(&frame.inner);
 
         Ok(())
     }
@@ -160,6 +192,7 @@ impl CanOpen {
         self.can
             .write_frame(&frame.inner)
             .map_err(|_| CanOpenError::SdoSend(frame.inner, frame.node))?;
+        self.record_tx(&frame.inner);
 
         Ok(())
     }
@@ -171,6 +204,7 @@ impl CanOpen {
         self.can
             .write_frame(&frame.inner)
             .map_err(|_| CanOpenError::SdoSend(frame.inner, frame.node))?;
+        self.record_tx(&frame.inner);
 
         Ok(())
     }
@@ -181,17 +215,20 @@ impl CanOpen {
         if let Ok(sdo) = self.pending_sdo.pop() {
             trace!(system = "CANOpen", "pending_sdo: {:?}", sdo);
 
-            match sdo {
+            let result = match sdo {
                 SdoManagerRequest::Upload(sdo_upload) => self.send_sdo_upload(&sdo_upload),
                 SdoManagerRequest::Download(sdo_download) => self.send_sdo_download(&sdo_download),
             };
+            if let Err(err) = result {
+                error!(system = "CANOpen", "unable to send SDO frame: {err:?}");
+            }
         } else {
             trace!(system = "CANOpen", "no SDO pending");
         }
     }
 
     pub fn queue_sdo(&mut self, request: SdoManagerRequest) -> Result<(), CanOpenError> {
-        info!(system = "CANOpen", "pushing SDO request: {:?}", request);
+        debug!(system = "CANOpen", "pushing SDO request: {:?}", request);
         if let Err(e) = self.pending_sdo.push(request.clone()) {
             error!(
                 system = "CANOpen",

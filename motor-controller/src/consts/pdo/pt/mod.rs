@@ -30,7 +30,7 @@ pub const DEFAULT_PT_PDOCFG: OMSMotorPdoConfig = OMSMotorPdoConfig {
             sources: &[
                 PdoMappingSource::from_od_entry(&od::STATUS_WORD, 0),
                 PdoMappingSource::from_od_entry(&od::GET_OPERATION_MODE, 16),
-                PdoMappingSource::from_od_entry(&od::TORQUE_ACTUAL_VALUE, 32),
+                PdoMappingSource::from_od_entry(&od::TORQUE_ACTUAL_VALUE, 24),
             ],
             transmission_type: TransmissionType::OnSyncTPDO(OnSyncN::from(1).unwrap()),
         }),

@@ -4,12 +4,9 @@ pub mod manager;
 
 use socketcan::{CanDataFrame, EmbeddedFrame};
 
-use crate::{
-    canopen::{
-        frame::{CanOpenParseError, CobId, NodeId},
-        od::{entry::ODEntry, value::ODValue},
-    },
-    motor::cia402::state::Cia402Identifier,
+use crate::canopen::{
+    frame::{CanOpenParseError, CobId, NodeId},
+    od::{entry::ODEntry, value::ODValue},
 };
 
 #[derive(Debug, Clone)]

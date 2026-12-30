@@ -1,4 +1,4 @@
-use tracing::{info, trace};
+use tracing::trace;
 use uom::si::{length::millimeter, torque::newton_meter, velocity::millimeter_per_second};
 
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
     sw::StatusWord,
 };
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Represents a single T/RPDO mapping
 pub struct PdoMapping {
     // PDO type and number
@@ -24,7 +24,7 @@ pub struct PdoMapping {
     pub transmission_type: TransmissionType,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Values to map onto T/RPDO
 pub struct PdoMappingSource {
     // The entry to map
@@ -120,13 +120,21 @@ impl PdoMappingSource {
 }
 
 /// Operation Mode Specific pdo mapping for a single node
-#[derive(Default)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct OMSMotorPdoConfig {
     pub tpdo: [Option<PdoMapping>; 4],
     pub rpdo: [Option<PdoMapping>; 4],
 }
 
 impl OMSMotorPdoConfig {
+    /// Semantic equality of the active PDO mappings. Used to avoid an
+    /// unnecessary NMT pre-operational + SDO remap cycle when two operating
+    /// modes share the same PDO layout (for example Homing and Profile
+    /// Position).
+    pub fn equivalent(&self, other: &Self) -> bool {
+        self.tpdo == other.tpdo && self.rpdo == other.rpdo
+    }
+
     pub fn parse_tpdo(
         &self,
         tpdo: &RawPdoMessage,
@@ -166,8 +174,16 @@ impl OMSMotorPdoConfig {
                     match pdo_val.semantic {
                         PdoSemantic::Statusword => {
                             let sw = StatusWord::from_bits_truncate(pdo_val.as_raw() as u16);
-                            info!("parsed statusword: {:?}", sw);
-                            state.sw = sw
+                            trace!("parsed statusword: {:?}", sw);
+                            state.sw = sw;
+                            match crate::motor::cia402::state::Cia402State::try_from(sw) {
+                                Ok(cia_state) => state.cia402.update_current_state(cia_state),
+                                Err(err) => {
+                                    tracing::warn!(
+                                        "unable to decode statusword into CiA402 state: {err:?}"
+                                    );
+                                }
+                            }
                         }
                         PdoSemantic::ActualOperationMode => {
                             let raw = pdo_val.as_raw() as i8;
@@ -177,13 +193,13 @@ impl OMSMotorPdoConfig {
                                     raw
                                 )
                             })?;
-                            info!("parsed opmode: {:?}", opmode);
+                            trace!("parsed opmode: {:?}", opmode);
                             state.opmode = opmode;
                         }
                         PdoSemantic::ActualPosition => {
                             let pos_raw = pdo_val.as_raw() as i32;
                             let pos = scaling.from_device_pos(pos_raw);
-                            info!(
+                            trace!(
                                 "parsed raw position feedback {} -> {:?}mm",
                                 pos_raw,
                                 pos.get::<millimeter>()
@@ -194,7 +210,7 @@ impl OMSMotorPdoConfig {
                         PdoSemantic::ActualVelocity => {
                             let vel_raw = pdo_val.as_raw() as i32;
                             let vel = scaling.from_device_vel(vel_raw);
-                            info!(
+                            trace!(
                                 "parsed raw velocity feedback {} -> {:?}mm/s",
                                 vel_raw,
                                 vel.get::<millimeter_per_second>()
@@ -205,7 +221,7 @@ impl OMSMotorPdoConfig {
                         PdoSemantic::ActualTorque => {
                             let torque_raw = pdo_val.as_raw() as i16;
                             let torque = scaling.from_device_torque(torque_raw);
-                            info!(
+                            trace!(
                                 "parsed raw torque feedback {} -> {:?}Nm",
                                 torque_raw,
                                 torque.get::<newton_meter>()

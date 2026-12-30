@@ -80,6 +80,11 @@ impl Cia402Flags {
                 Some(F::ENABLE_VOLTAGE | F::SWITCH_ON | F::ENABLE_OPERATION)
             }
 
+            // Quick Stop Active → Operation Enabled (re-enable after remap/stop)
+            (QuickStopActive, OperationEnabled) => {
+                Some(F::ENABLE_VOLTAGE | F::SWITCH_ON | F::DISABLE_QUICK_STOP | F::ENABLE_OPERATION)
+            }
+
             // Quick Stop Active → Switch On Disabled (voltage off)
             (QuickStopActive, SwitchOnDisabled) => Some(F::empty()),
 

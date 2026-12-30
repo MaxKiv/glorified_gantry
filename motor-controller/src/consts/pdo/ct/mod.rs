@@ -19,7 +19,7 @@ pub const DEFAULT_CT_PDOCFG: OMSMotorPdoConfig = OMSMotorPdoConfig {
         Some(PdoMapping {
             pdo: PdoType::RPDO,
             sources: &[PdoMappingSource::from_od_entry(&od::SET_TARGET_TORQUE, 0)],
-            transmission_type: TransmissionType::OnSyncRPDO, // NOTE: this is sent cyclically
+            transmission_type: TransmissionType::OnSyncRPDO,
         }),
         None,
         None,
@@ -29,7 +29,8 @@ pub const DEFAULT_CT_PDOCFG: OMSMotorPdoConfig = OMSMotorPdoConfig {
             pdo: PdoType::TPDO,
             sources: &[
                 PdoMappingSource::from_od_entry(&od::STATUS_WORD, 0),
-                PdoMappingSource::from_od_entry(&od::TORQUE_ACTUAL_VALUE, 16),
+                PdoMappingSource::from_od_entry(&od::GET_OPERATION_MODE, 16),
+                PdoMappingSource::from_od_entry(&od::TORQUE_ACTUAL_VALUE, 24),
             ],
             transmission_type: TransmissionType::OnSyncTPDO(OnSyncN::from(1).unwrap()),
         }),

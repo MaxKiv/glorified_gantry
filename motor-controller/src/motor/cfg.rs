@@ -1,7 +1,11 @@
 use crate::{
     canopen::sdo::action::SdoAction,
-    consts::{TEST_LIMITS, params::test::TEST_PARAMS, pdo::MotorPdoConfig},
-    motor::cia402::state::{Cia402Identifier, Cia402State},
+    consts::{
+        DEMO_LIMITS, TEST_LIMITS,
+        params::{demo::DEMO_PARAMS, test::TEST_PARAMS},
+        pdo::MotorPdoConfig,
+    },
+    motor::cia402::identifier::Cia402Identifier,
     motor::{limits::MotorLimits, scaling::MotorScaling},
 };
 
@@ -28,6 +32,16 @@ impl MotorConfig {
             pdo,
             scaling: MotorScaling::test_setup(),
             limits: TEST_LIMITS,
+        }
+    }
+
+    pub const fn demo(id: Cia402Identifier, pdo: &'static MotorPdoConfig) -> Self {
+        Self {
+            id,
+            default_parameters: DEMO_PARAMS,
+            pdo,
+            scaling: MotorScaling::default_setup(),
+            limits: DEMO_LIMITS,
         }
     }
 }

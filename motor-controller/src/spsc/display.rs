@@ -7,34 +7,19 @@ where
     T: std::fmt::Debug + Clone,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let write = self.write_idx.load(Ordering::Relaxed);
         let read = self.read_idx.load(Ordering::Acquire);
+        let write = self.write_idx.load(Ordering::Relaxed);
+        let len = write.saturating_sub(read).min(N);
 
-        const TAB: &str = "\t";
-
-        // show write ptr
-        write!(f, "\n")?;
-        for _ in 0..(write % N) {
-            write!(f, "w{}", TAB)?;
+        write!(f, "SpScRingBuffer(read={read}, write={write}, len={len}) [")?;
+        for i in 0..len {
+            if i > 0 {
+                write!(f, ", ")?;
+            }
+            let idx = (read + i) % N;
+            let cmd = unsafe { (*self.buffer[idx].get()).assume_init_ref() };
+            write!(f, "{cmd:?}")?;
         }
-        write!(f, "\n")?;
-
-        // show queue
-        write!(f, "(",)?;
-        for i in 0..(N - 1) {
-            let cmd = unsafe { (*self.buffer[i].get()).assume_init_ref() };
-            write!(f, "{:?},\t", cmd)?;
-        }
-        let cmd = unsafe { (*self.buffer[N - 1].get()).assume_init_ref() };
-        write!(f, "{:?})", cmd)?;
-
-        // show read ptr
-        write!(f, "\n")?;
-        for _ in 0..(read % N) {
-            write!(f, "r{}", TAB)?;
-        }
-        write!(f, "\n")?;
-
-        Ok(())
+        write!(f, "]")
     }
 }

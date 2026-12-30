@@ -34,17 +34,26 @@ pub struct RtConfig {
 
     /// Maximum tolerated axis skew
     pub max_axis_skew_mm: f64,
+
+    /// Nominal CAN bitrate used for busload statistics.
+    pub can_bitrate_bps: u32,
+
+    /// Interval for periodic telemetry events / logs.
+    pub telemetry_period: Duration,
 }
 
 // --- Tunable constants ---
 pub const RT_CONFIG: RtConfig = RtConfig {
-    cycle_period: Duration::from_millis(500),
-    feedback_period: Duration::from_micros(250),
+    // 1 kHz SYNC / cyclic setpoint cadence (matches the CiA 402 design goal).
+    cycle_period: Duration::from_millis(5),
+    feedback_period: Duration::from_millis(20),
     cmd_queue_size: 64,
     cmd_channel_size: 8,
     event_channel_size: 64,
-    can_frames_per_poll: 1,
+    can_frames_per_poll: 64,
     max_axis_skew_mm: 1.0,
+    can_bitrate_bps: 1_000_000,
+    telemetry_period: Duration::from_millis(100),
 };
 
 pub const DEMO_LIMITS: MotorLimits = MotorLimits {

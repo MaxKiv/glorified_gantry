@@ -7,34 +7,19 @@ where
     T: std::fmt::Debug,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let write = self.write;
         let read = self.read;
+        let write = self.write;
+        let len = write.saturating_sub(read).min(N);
 
-        const TAB: &str = "\t\t";
-
-        // show write ptr
-        write!(f, "\n")?;
-        for _ in 0..(write % N) {
-            write!(f, "w{}", TAB)?;
+        write!(f, "Fifo(read={read}, write={write}, len={len}) [")?;
+        for i in 0..len {
+            if i > 0 {
+                write!(f, ", ")?;
+            }
+            let idx = (read + i) % N;
+            let cmd = unsafe { self.buff[idx].assume_init_ref() };
+            write!(f, "{cmd:?}")?;
         }
-        write!(f, "\n")?;
-
-        // show queue
-        write!(f, "(",)?;
-        for i in 0..(N - 1) {
-            let cmd = unsafe { self.buff[i].assume_init_ref() };
-            write!(f, "{:?},\t", cmd)?;
-        }
-        let cmd = unsafe { self.buff[N - 1].assume_init_ref() };
-        write!(f, "{:?})", cmd)?;
-
-        // show read ptr
-        write!(f, "\n")?;
-        for _ in 0..(read % N) {
-            write!(f, "r{}", TAB)?;
-        }
-        write!(f, "\n")?;
-
-        Ok(())
+        write!(f, "]")
     }
 }

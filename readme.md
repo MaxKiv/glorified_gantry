@@ -386,6 +386,32 @@ For the existing `gantry-cia402`/`gantry-axis` tests against the simulator,
 start it with their test device name:
 `cargo run -p nanotec-pd4-sim -- --interface vcan0 --node-id 1 --device-name PD4-E591L42-E-65-2`.
 
+The `motor-controller` RT startup test drives two axes configured as node ID
+`1` and `3`, so start one simulator per node on `vcan0`:
+
+```bash
+cargo run -p nanotec-pd4-sim -- --interface vcan0 --node-id 1 --device-name PD4-E591L42-E-65-2 &
+cargo run -p nanotec-pd4-sim -- --interface vcan0 --node-id 3 --device-name PD4-E591L42-E-65-2 &
+
+scripts/can-test --interface vcan0 -p motor-controller --test test_rt_startup -- --nocapture
+```
+
+The test starts the RT engine, waits for both simulated drives to finish their
+startup scripts and reach CiA 402 `OperationEnabled`, sends `Idle`, and then
+shuts the RT engine down cleanly.
+
+The full RT + async frontend command test exercises startup, `Home`, a profile
+position `Setpoint`, and `Shutdown`, confirming every stage through the async
+`GantryEvent` stream:
+
+```bash
+# test setup (default)
+MOTOR_CONTROLLER_SETUP=test scripts/can-test --interface vcan0     -p motor-controller --test test_home_setpoint -- --nocapture
+
+# demo setup (uses DEMO_GANTRY_CFG and DEMO_PARAMS)
+MOTOR_CONTROLLER_SETUP=demo scripts/can-test --interface vcan0     -p motor-controller --test test_home_setpoint -- --nocapture
+```
+
 # Testing
 
 The workspace includes basic tests:

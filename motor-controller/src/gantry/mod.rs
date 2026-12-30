@@ -77,14 +77,29 @@ impl Gantry {
         for axis in self.get_axi_mut() {
             axis.do_e_stop();
         }
+    }
 
-        self.new_gantry_setpoint(GantrySetpoint::estop_setpoint());
+    /// Clear the emergency-stop latch on every motor.
+    pub fn reset_estop(&mut self) {
+        for axis in self.get_axi_mut() {
+            axis.reset_estop();
+        }
+    }
+
+    pub fn is_estopped(&self) -> bool {
+        self.get_axi_ref().any(|axis| axis.is_estopped())
     }
 
     pub fn tick(&mut self, ctx: &mut TickCtx) {
         trace!(system = "Gantry", "tick()",);
         for axis in self.get_axi_mut() {
             axis.tick(ctx);
+        }
+    }
+
+    pub fn on_cycle_start(&mut self) {
+        for axis in self.get_axi_mut() {
+            axis.on_cycle_start();
         }
     }
 
@@ -117,6 +132,43 @@ impl Gantry {
         {
             axis.new_axis_setpoint(setpoint)
         }
+    }
+
+    pub fn all_motors_operational(&self) -> bool {
+        self.get_axi_ref().all(|a| a.all_motors_operational())
+    }
+
+    pub fn all_motors_home_complete(&self) -> bool {
+        self.get_axi_ref().all(|a| a.all_motors_home_complete())
+    }
+
+    pub fn all_motors_profile_position_complete(&self) -> bool {
+        self.get_axi_ref()
+            .all(|a| a.all_motors_profile_position_complete())
+    }
+
+    pub fn all_motors_setpoint_complete(&self) -> bool {
+        self.get_axi_ref().all(|a| a.all_motors_setpoint_complete())
+    }
+
+    pub fn all_motors_in_cyclic_mode(&self) -> bool {
+        self.get_axi_ref().all(|a| a.all_motors_in_cyclic_mode())
+    }
+
+    pub fn all_motors_in_active_opmode(&self) -> bool {
+        self.get_axi_ref().all(|a| a.all_motors_in_active_opmode())
+    }
+
+    pub fn all_motors_deenergised(&self) -> bool {
+        self.get_axi_ref().all(|a| a.all_motors_deenergised())
+    }
+
+    pub fn all_motors_velocity_complete(&self) -> bool {
+        self.get_axi_ref().all(|a| a.all_motors_velocity_complete())
+    }
+
+    pub fn all_motors_torque_complete(&self) -> bool {
+        self.get_axi_ref().all(|a| a.all_motors_torque_complete())
     }
 
     pub fn get_gantry_feedback(&self) -> GantryFeedback {

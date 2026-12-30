@@ -3,13 +3,12 @@ use tracing::*;
 use crate::{
     canopen::{
         nmt::{
-            NmtCommandSpecifier::{self, EnterPreOperational, StartRemoteNode},
-            NmtState::{self, Operational, PreOperational},
+            NmtCommandSpecifier::{EnterPreOperational, StartRemoteNode},
+            NmtState::{Operational, PreOperational},
         },
         od::{
             RPDO_COMMUNICATION_PARAMETER_BASE_INDEX, RPDO_MAPPING_PARAMETER_BASE_INDEX,
             TPDO_COMMUNICATION_PARAMETER_BASE_INDEX, TPDO_MAPPING_PARAMETER_BASE_INDEX,
-            calculate_pdo_index_offset,
         },
         pdo::{
             PdoType, TransmissionType,
@@ -17,7 +16,7 @@ use crate::{
         },
     },
     motor::{
-        cia402::state::Cia402Identifier,
+        cia402::identifier::Cia402Identifier,
         script::{
             Purpose, Script,
             ScriptStep::{self, *},
@@ -102,10 +101,19 @@ pub fn get_pdo_remap_script(
     Script::from_vec(steps, Purpose::OpModeSwitch(new_opmode.clone()))
 }
 
+/// Get the SDO steps required to configure all PDOs in `new_pdo_cfg`.
+pub fn get_pdo_remap_sdo_steps(
+    node: &Cia402Identifier,
+    old_pdo_cfg: &OMSMotorPdoConfig,
+    new_pdo_cfg: &OMSMotorPdoConfig,
+) -> Vec<ScriptStep> {
+    get_pdo_cfg_set_remapping_sdo_steps(node, old_pdo_cfg, new_pdo_cfg)
+}
+
 /// Get a [Vec<ScriptStep>] containing all SDO writes required to switch a [CiA402Motor] to a new [OMSNodePdoConfig]
 fn get_pdo_cfg_set_remapping_sdo_steps(
     node: &Cia402Identifier,
-    old_pdo_cfg: &OMSMotorPdoConfig,
+    _old_pdo_cfg: &OMSMotorPdoConfig,
     new_pdo_cfg: &OMSMotorPdoConfig,
 ) -> Vec<ScriptStep> {
     let node_id = node.node_id.u8();
@@ -118,11 +126,9 @@ fn get_pdo_cfg_set_remapping_sdo_steps(
                 steps.extend(get_single_pdo_remapping_script(node, num as u8, mapping))
             }
             None => {
-                // Mapped before but not any more -> must be switched off,
-                // otherwise the drive keeps producing/expecting it.
-                if old_pdo_cfg.rpdo[num].is_some() {
-                    steps.push(pdo_invalidate_step(node, node_id, PdoType::RPDO, num as u8));
-                }
+                // Disable the slot so neither a previously active mapping nor
+                // a drive default mapping keeps producing/expecting it.
+                steps.push(pdo_invalidate_step(node, node_id, PdoType::RPDO, num as u8));
             }
         }
     }
@@ -132,9 +138,7 @@ fn get_pdo_cfg_set_remapping_sdo_steps(
                 steps.extend(get_single_pdo_remapping_script(node, num as u8, mapping))
             }
             None => {
-                if old_pdo_cfg.tpdo[num].is_some() {
-                    steps.push(pdo_invalidate_step(node, node_id, PdoType::TPDO, num as u8));
-                }
+                steps.push(pdo_invalidate_step(node, node_id, PdoType::TPDO, num as u8));
             }
         }
     }
@@ -185,8 +189,9 @@ fn get_single_pdo_remapping_script(
         new_pdo_cfg.transmission_type.len_bytes(),
     ));
 
-    // 1.C & 1.D Configure periodic event + inhibit time if TransmissionType = on change
-    if new_pdo_cfg.transmission_type == TransmissionType::OnChange {
+    // 1.C & 1.D Configure periodic event + inhibit time if TransmissionType = on change.
+    // These sub-indices only exist for TPDO communication parameters.
+    if new_pdo_cfg.transmission_type == TransmissionType::OnChange && pdo_type == PdoType::TPDO {
         trace!("1.C / 1.D TPDO on-change: periodic event + inhibit time to bound bus load");
         s.push(ScriptStep::sdo_write(
             id,
@@ -257,14 +262,17 @@ fn get_single_pdo_remapping_script(
 }
 
 fn get_pdo_indices(pdo: &PdoType, num: u8) -> (u16, u16) {
+    // `num` is zero-based (PDO #1 -> 0), while the OD indices are contiguous
+    // starting at the base index, so add the zero-based offset directly.
+    let offset = num as u16;
     match pdo {
         PdoType::RPDO => (
-            calculate_pdo_index_offset(RPDO_COMMUNICATION_PARAMETER_BASE_INDEX, num),
-            calculate_pdo_index_offset(RPDO_MAPPING_PARAMETER_BASE_INDEX, num),
+            RPDO_COMMUNICATION_PARAMETER_BASE_INDEX + offset,
+            RPDO_MAPPING_PARAMETER_BASE_INDEX + offset,
         ),
         PdoType::TPDO => (
-            calculate_pdo_index_offset(TPDO_COMMUNICATION_PARAMETER_BASE_INDEX, num),
-            calculate_pdo_index_offset(TPDO_MAPPING_PARAMETER_BASE_INDEX, num),
+            TPDO_COMMUNICATION_PARAMETER_BASE_INDEX + offset,
+            TPDO_MAPPING_PARAMETER_BASE_INDEX + offset,
         ),
     }
 }

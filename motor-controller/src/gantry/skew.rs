@@ -26,3 +26,55 @@ impl std::fmt::Display for GantrySkew {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skew_detects_threshold_on_all_axes() {
+        let limit = Length::new::<millimeter>(1.0);
+        let small = Length::new::<millimeter>(0.5);
+        let large = Length::new::<millimeter>(1.5);
+        assert!(
+            !GantrySkew {
+                x: Some(small),
+                y: None,
+                z: None
+            }
+            .exceeds(limit)
+        );
+        assert!(
+            GantrySkew {
+                x: Some(large),
+                y: None,
+                z: None
+            }
+            .exceeds(limit)
+        );
+        assert!(
+            GantrySkew {
+                x: None,
+                y: Some(large),
+                z: None
+            }
+            .exceeds(limit)
+        );
+        assert!(
+            GantrySkew {
+                x: None,
+                y: None,
+                z: Some(large)
+            }
+            .exceeds(limit)
+        );
+        assert!(
+            !GantrySkew {
+                x: None,
+                y: None,
+                z: None
+            }
+            .exceeds(limit)
+        );
+    }
+}

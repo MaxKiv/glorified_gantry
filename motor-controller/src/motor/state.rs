@@ -1,10 +1,7 @@
 use crate::{
     canopen::nmt::NmtState,
     cw::ControlWord,
-    motor::{
-        cia402::{manager::Cia402Manager, state::Cia402State},
-        error::MotorError,
-    },
+    motor::{cia402::manager::Cia402Manager, error::MotorError},
     oms::{OperationMode, setpoint::Setpoint},
     sw::StatusWord,
 };

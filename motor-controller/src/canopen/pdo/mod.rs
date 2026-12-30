@@ -5,7 +5,7 @@ pub mod message;
 /// Binary representation of a RPDO
 pub type RawRpdo = u64;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PdoType {
     TPDO,
     RPDO,
@@ -17,12 +17,12 @@ impl PdoType {
     pub fn get_pdo_cob_id(&self, num: u16, node_id: u8) -> Option<u16> {
         Some(match self {
             Self::TPDO => {
-                const BASE: u16 = 0x80;
+                const BASE: u16 = 0x180;
                 let node_id = node_id as u16;
                 BASE + (0x100 * num) + node_id
             }
             Self::RPDO => {
-                const BASE: u16 = 0x100;
+                const BASE: u16 = 0x200;
                 let node_id = node_id as u16;
                 BASE + (0x100 * num) + node_id
             }
@@ -30,7 +30,7 @@ impl PdoType {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Send TPDO on every Nth sync
 pub struct OnSyncN(u8);
 
@@ -45,7 +45,7 @@ impl OnSyncN {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransmissionType {
     OnSyncRPDO,
     OnSyncTPDO(OnSyncN),

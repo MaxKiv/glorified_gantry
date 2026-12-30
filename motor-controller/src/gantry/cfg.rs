@@ -1,5 +1,5 @@
 use crate::axis::{Axis, cfg::AxisConfig};
-use crate::motor::cia402::state::Cia402Identifier;
+use crate::motor::cia402::identifier::Cia402Identifier;
 
 /// Configuration struct for a full gantry
 #[derive(Clone)]
