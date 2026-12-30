@@ -2,6 +2,8 @@ use crate::canopen::CanOpenError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RtError {
+    #[error("Unable to open/configure CAN socket: {0}")]
+    CanSocket(#[from] std::io::Error),
     #[error("Timer error")]
     Timer,
     #[error("Polling error")]

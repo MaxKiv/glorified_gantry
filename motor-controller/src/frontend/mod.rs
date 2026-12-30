@@ -1,7 +1,7 @@
 pub mod cmd;
 pub mod event;
 
-use crate::frontend::cmd::GantryCommand;
+use crate::frontend::cmd::{CommandRequest, GantryCommand};
 use crate::rt::event::EventReceiver;
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
@@ -111,7 +111,7 @@ impl GantryFrontend {
 
     /// Bridges the [`GantryCommand`] send to the async [`GantryFrontend`] to the RT [`GantryController`]
     async fn bridge_commands(
-        mut cmd_rx: mpsc::Receiver<GantryCommand>,
+        mut cmd_rx: mpsc::Receiver<CommandRequest>,
         rt_cmd_tx: CmdSender<CMD_CH_SIZE>,
     ) -> Result<(), GantryFrontendError> {
         info!(system = "Frontend", "starting bridge_commands()");
@@ -126,7 +126,7 @@ impl GantryFrontend {
 
             // Send over Frontend -> RT SPSC channel
             rt_cmd_tx
-                .send(&cmd)
+                .send_request(&cmd)
                 .expect("Unable to send frontend cmd -> RtEngine");
         }
     }
@@ -165,7 +165,7 @@ impl GantryFrontend {
 }
 
 pub struct GantryHandle {
-    pub cmd_tx: mpsc::Sender<GantryCommand>,
+    pub cmd_tx: mpsc::Sender<CommandRequest>,
     pub event_rx: broadcast::Receiver<GantryEvent>,
     pub joinset: JoinSet<Result<(), GantryFrontendError>>,
 }
@@ -175,10 +175,23 @@ impl GantryHandle {
         self.joinset.join_all().await
     }
 
+    /// Send an untagged command through the frontend bridge.
     pub async fn send(
         &self,
         cmd: GantryCommand,
     ) -> Result<(), mpsc::error::SendError<GantryCommand>> {
-        self.cmd_tx.send(cmd).await
+        self.cmd_tx
+            .send(CommandRequest::untagged(cmd))
+            .await
+            .map_err(|error| mpsc::error::SendError(error.0.command))
+    }
+
+    /// Send a command while preserving its caller-assigned identity through
+    /// the frontend bridge and RT command queue.
+    pub async fn send_request(
+        &self,
+        request: CommandRequest,
+    ) -> Result<(), mpsc::error::SendError<CommandRequest>> {
+        self.cmd_tx.send(request).await
     }
 }

@@ -84,10 +84,15 @@ mod tests {
         // Check if cmds go through async -> rt channel in the same order
         {
             let drain = rt_cmd_rx.drain()?;
-            for (num, cmd) in drain.enumerate() {
+            for (num, request) in drain.enumerate() {
                 let should_be = TEST_CMDS[num].clone();
-                assert_eq!(cmd, should_be, "{:?} should be {:?}", cmd, should_be);
-                info!("read {:?} = expected {:?}", cmd, should_be);
+                assert_eq!(request.id, None, "legacy send must remain untagged");
+                assert_eq!(
+                    request.command, should_be,
+                    "{:?} should be {:?}",
+                    request.command, should_be
+                );
+                info!("read {:?} = expected {:?}", request.command, should_be);
             }
         }
 

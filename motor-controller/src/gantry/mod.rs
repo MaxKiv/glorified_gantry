@@ -151,8 +151,52 @@ impl Gantry {
         self.get_axi_ref().all(|a| a.all_motors_setpoint_complete())
     }
 
+    /// Completion for a setpoint command that may address only some axes.
+    /// Axes omitted from the command were not changed and must not keep the
+    /// command pending because their last setpoint is something else.
+    pub fn setpoints_complete_for(&self, setpoint: &GantrySetpoint) -> bool {
+        self.setpoint_axes_complete(
+            setpoint.x.is_some(),
+            setpoint.y.is_some(),
+            setpoint.z.is_some(),
+        )
+    }
+
+    /// Completion restricted to the axes explicitly addressed by a command.
+    pub fn setpoint_axes_complete(&self, x: bool, y: bool, z: bool) -> bool {
+        let axis_complete = |axis: &Option<GantryAxis>, addressed: bool| {
+            !addressed
+                || axis
+                    .as_ref()
+                    .is_none_or(GantryAxis::all_motors_setpoint_complete)
+        };
+        axis_complete(&self.x, x) && axis_complete(&self.y, y) && axis_complete(&self.z, z)
+    }
+
     pub fn all_motors_in_cyclic_mode(&self) -> bool {
         self.get_axi_ref().all(|a| a.all_motors_in_cyclic_mode())
+    }
+
+    /// Are the addressed axes (and only those) in cyclic synchronous mode?
+    pub fn axes_in_cyclic_mode(&self, x: bool, y: bool, z: bool) -> bool {
+        let ready = |axis: &Option<GantryAxis>, addressed: bool| {
+            !addressed
+                || axis
+                    .as_ref()
+                    .is_none_or(GantryAxis::all_motors_in_cyclic_mode)
+        };
+        ready(&self.x, x) && ready(&self.y, y) && ready(&self.z, z)
+    }
+
+    /// Are the addressed axes (and only those) in their requested operation mode?
+    pub fn axes_in_active_opmode(&self, x: bool, y: bool, z: bool) -> bool {
+        let ready = |axis: &Option<GantryAxis>, addressed: bool| {
+            !addressed
+                || axis
+                    .as_ref()
+                    .is_none_or(GantryAxis::all_motors_in_active_opmode)
+        };
+        ready(&self.x, x) && ready(&self.y, y) && ready(&self.z, z)
     }
 
     pub fn all_motors_in_active_opmode(&self) -> bool {
@@ -169,6 +213,43 @@ impl Gantry {
 
     pub fn all_motors_torque_complete(&self) -> bool {
         self.get_axi_ref().all(|a| a.all_motors_torque_complete())
+    }
+
+    /// Collect a coherent, allocation-free view of every configured drive.
+    pub fn collect_node_list(&self) -> crate::observation::NodeList {
+        use crate::observation::{NodeList, NodeObservation, NodeRole};
+
+        fn observe(
+            motor: &crate::motor::Cia402Motor,
+            axis: crate::axis::Axis,
+            role: NodeRole,
+        ) -> NodeObservation {
+            let state = &motor.motor_state;
+            NodeObservation {
+                node_id: motor.id.node_id.u8(),
+                axis,
+                role,
+                device_name: motor.id.device_name,
+                nmt_state: state.nmt,
+                cia402_state: state.cia402.current,
+                opmode: state.opmode,
+                position: state.pos,
+                velocity: state.vel,
+                torque: state.torque,
+                tracking_error: motor.get_feedback().tracking_error,
+                feedback_valid: motor.has_current_feedback(),
+                estop_latched: motor.is_estopped(),
+            }
+        }
+
+        let mut nodes = NodeList::new();
+        for axis in self.get_axi_ref() {
+            nodes.push(observe(&axis.master, axis.axis, NodeRole::Master));
+            if let Some(slave) = axis.slave.as_ref() {
+                nodes.push(observe(slave, axis.axis, NodeRole::Slave));
+            }
+        }
+        nodes
     }
 
     pub fn get_gantry_feedback(&self) -> GantryFeedback {

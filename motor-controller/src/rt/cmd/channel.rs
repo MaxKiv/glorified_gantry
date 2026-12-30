@@ -2,7 +2,7 @@ use std::io;
 use std::os::fd::RawFd;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::frontend::cmd::GantryCommand;
+use crate::frontend::cmd::{CommandRequest, GantryCommand};
 use crate::rt::cmd::queue::CommandQueue;
 use crate::spsc::error::Error;
 
@@ -80,7 +80,7 @@ pub struct CmdDrain<'a, const N: usize> {
 }
 
 impl<'a, const N: usize> Iterator for CmdDrain<'a, N> {
-    type Item = GantryCommand;
+    type Item = CommandRequest;
 
     fn next(&mut self) -> Option<Self::Item> {
         self.queue_lock.pop()
@@ -113,19 +113,27 @@ impl<const N: usize> CmdSender<N> {
         self.fd
     }
 
+    /// Enqueue an untagged command. The RT engine retains the legacy
+    /// completion notification for these commands.
     pub fn send(&self, cmd: &GantryCommand) -> Result<(), Error> {
+        self.send_request(&CommandRequest::untagged(cmd.clone()))
+    }
+
+    /// Enqueue a command with its caller-supplied identity preserved through
+    /// the frontend-to-RT command queue.
+    pub fn send_request(&self, request: &CommandRequest) -> Result<(), Error> {
         // Block on Enqueue cmd
         loop {
             if let Ok(_) = self
                 .queue
                 .lock()
                 .map_err(|_| Error::LockError)?
-                .push(cmd.clone())
+                .push(request.clone())
             {
                 break;
             }
         }
-        tracing::debug!("CmdReceiver::send() - enqueued cmd {:?}", cmd);
+        tracing::debug!("CmdReceiver::send() - enqueued cmd {:?}", request);
 
         // Notify through eventfd
         let result = unsafe {

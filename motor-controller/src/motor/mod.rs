@@ -940,6 +940,17 @@ impl Cia402Motor {
         self.tpdo_rx = [false; 4];
     }
 
+    /// Did this motor receive at least one mapped TPDO in the current cycle?
+    /// A drive with no mapped TPDOs is never reported as having live feedback.
+    pub fn has_current_feedback(&self) -> bool {
+        self.active_cfg
+            .tpdo
+            .iter()
+            .enumerate()
+            .any(|(i, mapping)| mapping.is_some() && self.tpdo_rx[i])
+            && self.all_cycle_tpdo_received()
+    }
+
     // Are all current cycle TPDO received for this motor?
     pub fn all_cycle_tpdo_received(&self) -> bool {
         for (i, pdo_mapping) in self.active_cfg.tpdo.iter().enumerate() {

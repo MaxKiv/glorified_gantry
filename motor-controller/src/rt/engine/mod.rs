@@ -12,7 +12,13 @@ use crate::{
     canopen::{CanOpen, frame::CanOpenFrame},
     consts::RT_CONFIG,
     fifo::Fifo,
-    frontend::{cmd::GantryCommand, event::GantryEvent},
+    frontend::{
+        cmd::{
+            CommandDisposition, CommandId, CommandOutcome, CommandRejection, CommandRequest,
+            GantryCommand, SupersededBy,
+        },
+        event::GantryEvent,
+    },
     gantry::{Gantry, cfg::GantryCfg, setpoint::GantrySetpoint},
     motor::ctx::TickCtx,
     rt::{
@@ -33,7 +39,7 @@ use crate::{
 const CMD_CHANNEL_SIZE: usize = RT_CONFIG.cmd_channel_size;
 const CMD_QUEUE_SIZE: usize = RT_CONFIG.cmd_channel_size;
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum RtState {
     #[default]
     Idle,
@@ -71,7 +77,7 @@ pub struct RtEngine {
     /// Command channel Frontend -> RtEngine
     cmd_channel_rx: CmdReceiver<CMD_CHANNEL_SIZE>,
     /// FIFO GantryCommand stack for later consumption
-    cmd_queue: Fifo<GantryCommand, CMD_QUEUE_SIZE>,
+    cmd_queue: Fifo<CommandRequest, CMD_QUEUE_SIZE>,
     /// Event channel RtEngine -> Frontend
     event_tx: EventSender<GantryEvent>,
 
@@ -85,6 +91,7 @@ pub struct RtEngine {
     gantry: Gantry,
 
     current_cmd: GantryCommand,
+    current_request_id: Option<CommandId>,
     operational_reported: bool,
     active_command_completed: bool,
     estop_latched: bool,
@@ -107,19 +114,33 @@ impl RtEngine {
         event_tx: EventSender<GantryEvent>,
         gantry_cfg: GantryCfg,
     ) -> JoinHandle<Result<(), RtError>> {
+        Self::try_start(can_interface, cmd_rx, event_tx, gantry_cfg)
+            .expect("Unable to start RT engine")
+    }
+
+    /// Fallible counterpart to [`RtEngine::start`].
+    ///
+    /// Socket and timer setup happen on the caller's thread, before the RT
+    /// thread is spawned, so a bad interface is reported as an error rather
+    /// than a panic or a silently absent engine.
+    pub fn try_start(
+        can_interface: String,
+        cmd_rx: CmdReceiver<CMD_CHANNEL_SIZE>,
+        event_tx: EventSender<GantryEvent>,
+        gantry_cfg: GantryCfg,
+    ) -> Result<JoinHandle<Result<(), RtError>>, RtError> {
         trace!(system = "RtEngine", "start()");
 
         trace!(system = "RtEngine", "Opening CAN socket");
-        let can = CanSocket::open(&can_interface).expect("Unable to open CAN interface");
-        can.set_nonblocking(true)
-            .expect("Unable to set CAN socket nonblocking");
+        let can = CanSocket::open(&can_interface).map_err(RtError::CanSocket)?;
+        can.set_nonblocking(true).map_err(RtError::CanSocket)?;
         let canopen = CanOpen::new(can);
 
         // Constructs a new sync cycle timer
         // implemented as absolute monotonic clock
         let sync_timer =
             TimerFd::from_period_monotonic("Sync", RT_CONFIG.cycle_period, TimerType::Absolute)
-                .expect("Failed to create RT timer");
+                .map_err(|_| RtError::Timer)?;
 
         // Constructs a new feedback timer
         // implemented as relative monotonic clock
@@ -128,7 +149,7 @@ impl RtEngine {
             RT_CONFIG.feedback_period,
             TimerType::Relative,
         )
-        .expect("Failed to create RT timer");
+        .map_err(|_| RtError::Timer)?;
         trace!(system = "RtEngine", "Timers Constructed");
 
         // Construct poll FDs
@@ -176,9 +197,10 @@ impl RtEngine {
             canopen,
             cmd_channel_rx: cmd_rx,
             state: RtState::default(),
-            cmd_queue: Fifo::<GantryCommand, CMD_QUEUE_SIZE>::new(),
+            cmd_queue: Fifo::<CommandRequest, CMD_QUEUE_SIZE>::new(),
             cycle_state: CycleState::new(),
             current_cmd: GantryCommand::default(),
+            current_request_id: None,
             operational_reported: false,
             active_command_completed: false,
             estop_latched: false,
@@ -196,7 +218,7 @@ impl RtEngine {
 
         // Spawn RT engine thread
         trace!(system = "RtEngine", "Spawning run() thread");
-        std::thread::spawn(move || rt.run())
+        Ok(std::thread::spawn(move || rt.run()))
     }
 
     fn run(&mut self) -> Result<(), RtError> {
@@ -385,12 +407,27 @@ impl RtEngine {
         match self.cmd_channel_rx.drain() {
             Ok(drain) => {
                 trace!("Drain success");
-                for cmd in drain {
-                    if let Err(err) = self.cmd_queue.push(cmd.clone()) {
-                        error!("RT CMD RX unable to push {:?}", err);
+                for request in drain {
+                    if let Err(crate::fifo::error::FifoError::Full(rejected)) =
+                        self.cmd_queue.push(request)
+                    {
+                        error!("RT CMD RX unable to push {:?}", rejected);
+                        if let Some(id) = rejected.id {
+                            // Cannot call a `&mut self` helper while the
+                            // command-channel drain borrow is live.
+                            self.event_tx
+                                .push(GantryEvent::CommandOutcome(CommandOutcome {
+                                    id,
+                                    command: rejected.command,
+                                    disposition: CommandDisposition::Failed(
+                                        CommandRejection::RtQueueFull.to_string(),
+                                    ),
+                                }));
+                            self.event_tx.notify();
+                        }
                     }
 
-                    debug!("RT pushed cmd: {:?} -> {}", cmd, self.cmd_queue);
+                    debug!("RT pushed cmd request -> {}", self.cmd_queue);
                 }
             }
             Err(err) => {
@@ -399,9 +436,37 @@ impl RtEngine {
         }
     }
 
+    /// Report a command disposition without allocating or blocking. Only
+    /// tagged requests produce outcomes; untagged requests keep the original
+    /// legacy notification behaviour.
+    fn emit_command_outcome(
+        &mut self,
+        id: CommandId,
+        command: GantryCommand,
+        disposition: CommandDisposition,
+    ) {
+        self.event_tx
+            .push(GantryEvent::CommandOutcome(CommandOutcome {
+                id,
+                command,
+                disposition,
+            }));
+        self.event_tx.notify();
+    }
+
     fn start_sync_cycle(&mut self) -> Result<(), RtError> {
-        // Reset SYNC timer
-        self.fds.sync_timer.reset().map_err(|_| RtError::Timer)?;
+        // Reset SYNC timer and count whole periods missed before this wake-up.
+        // A single expiration is normal regardless of small scheduling jitter;
+        // only coalesced expirations represent a missed control period.
+        let sync_expirations = self.fds.sync_timer.reset().map_err(|_| RtError::Timer)?;
+        self.cycle_state
+            .note_sync_timer_expirations(sync_expirations);
+        if sync_expirations > 1 {
+            self.stats.cycle_overruns = self
+                .stats
+                .cycle_overruns
+                .saturating_add(sync_expirations.saturating_sub(1));
+        }
 
         // Reset per-cycle TPDO reception tracking
         self.gantry.on_cycle_start();
@@ -448,8 +513,10 @@ impl RtEngine {
         // setpoints replace older ones in the same cycle (latest-value
         // semantics), which keeps the RT loop responsive under streaming.
         let mut processed_command = false;
-        while let Ok(cmd) = self.cmd_queue.pop() {
+        while let Ok(request) = self.cmd_queue.pop() {
             processed_command = true;
+            let cmd = request.command;
+            let is_shutdown = matches!(cmd, GantryCommand::Shutdown);
             let accepted = match &cmd {
                 GantryCommand::CyclicSetpoint(gantry_setpoint) => {
                     if !self.estop_latched {
@@ -500,21 +567,58 @@ impl RtEngine {
                 GantryCommand::Shutdown => {
                     info!("RT shutting down on frontend command");
                     self.set_rt_state(RtState::Shutdown);
-                    self.event_tx.push(GantryEvent::Shutdown);
-                    self.event_tx.notify();
                     true
                 }
             };
+
             if accepted {
+                // A newly accepted request replaces an outstanding command.
+                // Report that displacement explicitly before announcing the
+                // new request, so consumers never wait forever for the old one.
+                if !self.active_command_completed
+                    && let Some(previous_id) = self.current_request_id
+                {
+                    let superseded_by = if is_shutdown {
+                        SupersededBy::Shutdown
+                    } else {
+                        SupersededBy::Request(request.id)
+                    };
+                    self.emit_command_outcome(
+                        previous_id,
+                        self.current_cmd.clone(),
+                        CommandDisposition::Superseded(superseded_by),
+                    );
+                }
+
+                if let Some(id) = request.id {
+                    self.emit_command_outcome(id, cmd.clone(), CommandDisposition::Accepted);
+                }
                 self.active_command_completed = false;
                 self.current_cmd = cmd.clone();
+                self.current_request_id = request.id;
+
+                if is_shutdown {
+                    if let Some(id) = request.id {
+                        self.emit_command_outcome(id, cmd.clone(), CommandDisposition::Completed);
+                    }
+                    self.active_command_completed = true;
+                    self.event_tx.push(GantryEvent::Shutdown);
+                    self.event_tx.notify();
+                }
             } else {
                 warn!(
                     system = "RtEngine",
                     "Ignoring command while ESTOP is latched: {:?}", cmd
                 );
+                if let Some(id) = request.id {
+                    self.emit_command_outcome(
+                        id,
+                        cmd.clone(),
+                        CommandDisposition::Rejected(CommandRejection::EstopLatched),
+                    );
+                }
             }
-            if matches!(cmd, GantryCommand::Shutdown) {
+            if is_shutdown {
                 break;
             }
         }
@@ -613,8 +717,19 @@ impl RtEngine {
             .as_ref()
             .is_some_and(|t| t.started_at.is_none())
         {
-            if !self.gantry.all_motors_in_cyclic_mode()
-                || !self.gantry.all_motors_in_active_opmode()
+            let (x, y, z) = self
+                .active_trajectory
+                .as_ref()
+                .map(|t| {
+                    (
+                        t.trajectory.x.is_some(),
+                        t.trajectory.y.is_some(),
+                        t.trajectory.z.is_some(),
+                    )
+                })
+                .unwrap_or((false, false, false));
+            if !self.gantry.axes_in_cyclic_mode(x, y, z)
+                || !self.gantry.axes_in_active_opmode(x, y, z)
             {
                 return;
             }
@@ -818,6 +933,13 @@ impl RtEngine {
                 "telemetry"
             );
             self.event_tx.push(GantryEvent::Telemetry(cycle_feedback));
+            let nodes = crate::observation::NodeSnapshot {
+                cycle: cycle_timing.cycle_number(),
+                rt_state: self.state,
+                estop_latched: self.estop_latched,
+                nodes: self.gantry.collect_node_list(),
+            };
+            self.event_tx.push(GantryEvent::Nodes(nodes));
         }
         // Notify async side
         self.event_tx.notify();
@@ -842,15 +964,18 @@ impl RtEngine {
         if !self.active_command_completed {
             let completed = match &self.current_cmd {
                 GantryCommand::Home => self.gantry.all_motors_home_complete(),
-                GantryCommand::Setpoint(_) | GantryCommand::CyclicSetpoint(_) => {
-                    self.gantry.all_motors_setpoint_complete()
+                GantryCommand::Setpoint(setpoint) | GantryCommand::CyclicSetpoint(setpoint) => {
+                    self.gantry.setpoints_complete_for(setpoint)
                 }
-                GantryCommand::Trajectory(_) => {
-                    self.active_trajectory.as_ref().is_some_and(|t| {
-                        t.started_at
-                            .is_some_and(|start| start.elapsed() >= t.duration)
-                    }) && self.gantry.all_motors_setpoint_complete()
-                }
+                GantryCommand::Trajectory(_) => self.active_trajectory.as_ref().is_some_and(|t| {
+                    t.started_at
+                        .is_some_and(|start| start.elapsed() >= t.duration)
+                        && self.gantry.setpoint_axes_complete(
+                            t.trajectory.x.is_some(),
+                            t.trajectory.y.is_some(),
+                            t.trajectory.z.is_some(),
+                        )
+                }),
                 GantryCommand::ResetEstop => {
                     !self.estop_latched && self.gantry.all_motors_operational()
                 }
@@ -867,6 +992,14 @@ impl RtEngine {
                     command = ?self.current_cmd,
                     "Command completed"
                 );
+                if let Some(id) = self.current_request_id {
+                    self.event_tx
+                        .push(GantryEvent::CommandOutcome(CommandOutcome {
+                            id,
+                            command: self.current_cmd.clone(),
+                            disposition: CommandDisposition::Completed,
+                        }));
+                }
                 self.event_tx
                     .push(GantryEvent::CommandCompleted(self.current_cmd.clone()));
                 notify = true;

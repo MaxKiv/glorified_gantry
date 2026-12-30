@@ -29,6 +29,7 @@ pub struct CycleState {
     pub cycle: u64,
     pub phase: CyclePhase,
     pub timekeeper: TimeKeeper,
+    missed_periods: u64,
 }
 
 impl CycleState {
@@ -40,6 +41,7 @@ impl CycleState {
             // valid in start_sync_cycle().
             phase: CyclePhase::SdoWindow,
             timekeeper: TimeKeeper::new(),
+            missed_periods: 0,
         }
     }
 
@@ -61,7 +63,15 @@ impl CycleState {
     }
 
     pub fn get_cycle_timing(&mut self) -> CycleTiming {
-        self.timekeeper.get_cycle_timing(self.cycle)
+        self.timekeeper
+            .get_cycle_timing(self.cycle, self.missed_periods)
+    }
+
+    /// Record how many SYNC timer expirations the kernel coalesced into the
+    /// current wake-up. More than one means at least one whole period was
+    /// missed; one is normal even when the wake-up has slight scheduling lag.
+    pub fn note_sync_timer_expirations(&mut self, expirations: u64) {
+        self.missed_periods = expirations.saturating_sub(1);
     }
 
     pub fn transition_cycle_phase(&mut self, to: CyclePhase) {
@@ -102,6 +112,7 @@ impl CycleState {
                 let ct = self.get_cycle_timing();
                 trace!(phase = "CycleEnd", "End SYNC Cycle - {:?}", ct);
                 self.cycle += 1;
+                self.missed_periods = 0;
             }
         }
     }
