@@ -4,7 +4,7 @@ A Rust-based software driver stack for controlling CiA 402-compliant motors in g
 
 ## Workspace Structure
 
-This repository contains 6 crates organized as follows:
+This repository contains 7 crates organized as follows:
 
 _Core Libraries_
 
@@ -17,6 +17,7 @@ _Applications_
 
 - `gantry-sniffer` - CANopen bus monitoring and debugging tool
 - `gantry-gui` - Desktop GUI for manual gantry control
+- `nanotec-pd4-sim` - SocketCAN/vcan simulator for the Nanotec PD4-C6018L4204-E-08 drive
 
 _System Requirements_
 
@@ -340,6 +341,18 @@ echo $ROS_DISTRO  # should output 'jazzy'
 
 # Build the project
 cargo check
+```
+
+# Simulating a drive on SocketCAN/vcan
+
+`nanotec-pd4-sim` emulates a Nanotec PD4-C6018L4204-E-08 CANopen/CiA 402 drive
+on an x86 Linux `vcan` interface. See [`nanotec-pd4-sim/README.md`](nanotec-pd4-sim/README.md)
+for the full feature list, options and examples.
+
+```bash
+just setup-vcan
+cargo run -p nanotec-pd4-sim -- --interface vcan0 --node-id 1 --trace
+cargo test -p nanotec-pd4-sim
 ```
 
 # Testing

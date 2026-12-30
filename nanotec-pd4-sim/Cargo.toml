@@ -1,0 +1,21 @@
+[package]
+name = "nanotec-pd4-sim"
+version = "0.1.0"
+edition = "2024"
+description = "CANopen/CiA 402 simulator for the Nanotec PD4-C6018L4204-E-08 on SocketCAN/vcan"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "nanotec_pd4_sim"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nanotec-pd4-sim"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.100"
+libc = "0.2.189"
+socketcan = "3.6.2"
+tracing = "0.1.41"
+tracing-subscriber = { version = "0.3.19", features = ["registry", "env-filter"] }

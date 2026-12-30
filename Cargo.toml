@@ -7,6 +7,7 @@ members = [
     "gantry-demo",
     "gantry-sniffer",
     "motor-controller",
+    "nanotec-pd4-sim",
 ]
 
 resolver = "2"

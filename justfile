@@ -25,3 +25,17 @@ show-can-load:
 
 spam-can:
     for i in {0..1000}; do cansend can0 123#DEADBEEF; done
+
+# Create a virtual CAN interface for the simulator
+setup-vcan:
+    sudo modprobe vcan
+    sudo ip link add dev vcan0 type vcan || true
+    sudo ip link set up vcan0
+
+# Run the Nanotec PD4-C6018 CANopen simulator
+simulate:
+    cargo run -p nanotec-pd4-sim -- --interface vcan0 --node-id 1
+
+# Run the simulator protocol test-suite
+test-sim:
+    cargo test -p nanotec-pd4-sim
